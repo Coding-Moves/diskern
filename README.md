@@ -7,9 +7,11 @@ Diskern is an MIT-licensed [Coding Moves Open Source](https://codingmoves.com/op
 
 **Understand your disk before you clean it.**
 
-Diskern scans your computer, understands what every file is *for*, and
-safely frees up space — explaining exactly what's safe to remove and what
-would break if you did.
+Diskern is an open-source desktop disk analyzer for Windows and Linux. It
+scans read-only, explains the local evidence behind each finding, and lets you
+move selected files to reviewable quarantine instead of deleting them outright.
+See the [Coding Moves project page](https://codingmoves.com/open-source/diskern/)
+for a concise project overview.
 
 ## Download
 
@@ -26,6 +28,10 @@ For this release:
 
 Existing desktop installs check the signed updater manifest at
 [`latest.json`](https://github.com/Coding-Moves/diskern/releases/latest/download/latest.json).
+
+New to Diskern? Follow the [safe first-run guide](docs/FIRST-RUN.md) before
+acting on a finding. It explains what the verdicts mean, how to review a move,
+and how to restore a quarantined file.
 
 ![diskern scan grouping findings by verdict, each with the rule that matched and the evidence behind it](docs/images/cli-scan.png)
 
