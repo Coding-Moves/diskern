@@ -577,33 +577,33 @@ section {
   }
 
   .safety-flow {
-  flex-direction: column;
-}
+    flex-direction: column;
+  }
 
   .safety-step-wrapper {
-  flex-direction: column;
-}
+    flex-direction: column;
+  }
 
   .safety-step {
-  width: 100%;
-  min-height: 0;
-}
+    width: 100%;
+    min-height: 0;
+  }
 
   .safety-arrow {
-  width: auto;
-  height: 40px;
-  transform: rotate(90deg);
-}
+    width: auto;
+    height: 40px;
+    transform: rotate(90deg);
+  }
 
   .safety-rules {
-  align-items: flex-start;
-  gap: 16px;
-  padding: 20px;
-}
+    align-items: flex-start;
+    gap: 16px;
+    padding: 20px;
+  }
 
   .safety-rules-content {
-  padding-left: 16px;
-}
+    padding-left: 16px;
+  }
 }
 
 /* ---------- Support ---------- */
