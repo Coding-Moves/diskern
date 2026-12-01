@@ -4,7 +4,7 @@ export default function Footer() {
   return (
     <footer className="footer">
       <p>
-        Diskern is open source under MIT/Apache-2.0.{' '}
+        Diskern is open source under the MIT License.{' '}
         <a
           href="https://github.com/Coding-Moves/diskern"
           target="_blank"

@@ -6,6 +6,7 @@
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Workspace layout, a scan end to end, where a feature goes |
 | [RULES.md](RULES.md)             | Rules database format and how to contribute rules |
 | [FAQ.md](FAQ.md)                 | Common questions about safety and privacy       |
+| [FIRST-RUN.md](FIRST-RUN.md)     | First desktop or CLI scan, review and recovery  |
 | [RELEASING.md](RELEASING.md)     | Cutting a release; updater signing setup        |
 | [DEPENDENCY-AUTOMATION.md](DEPENDENCY-AUTOMATION.md) | Audit, auto-fix and Dependabot workflows |
 | [MERGE-QUEUE.md](MERGE-QUEUE.md) | Concurrent PRs, CI gate, branch protection setup and recovery |

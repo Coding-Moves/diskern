@@ -13,10 +13,10 @@ between those steps bypasses rollback: the file exists in quarantine but `list()
 cannot find its original path. Flattened filenames cannot reconstruct that path.
 The cross-filesystem fallback copies and removes before recording either step.
 
-The existing manifest mutex protects cooperating threads, not other processes,
-and is acquired after destination selection and movement. Fixing that collision
-race is the separate prerequisite [#195](https://github.com/Coding-Moves/diskern/issues/195).
-A lock alone does not fix a process dying while it holds the lock.
+The existing manifest mutex serializes cooperating threads through destination
+selection, movement, and manifest updates. It does not protect other processes,
+and it cannot fix a process dying while it holds the lock. Cross-process locking
+and durable recovery remain part of this proposal.
 
 ## Decision and boundaries
 
