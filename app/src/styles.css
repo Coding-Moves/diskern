@@ -379,9 +379,24 @@ button { padding: 0.6rem 1.4rem; font-size: 1rem; cursor: pointer; }
 /* Quarantine: the undo list. Deliberately closed by default — it's a
    safety net, not the thing you came here to look at. */
 .quarantine-note { font-size: 0.82rem; opacity: 0.75; margin: 0.5rem 0 0; }
+.quarantine-pagination { margin: 0.5rem 0; }
+.quarantine-page-status { margin: 0; font-size: 0.82rem; font-variant-numeric: tabular-nums; }
+.quarantine-page-buttons { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.quarantine-page-buttons button:disabled { cursor: default; opacity: 0.4; }
+
 .purge { margin-top: 0.75rem; }
 .purge .confirm { flex-wrap: wrap; }
 .purge .confirm-q { color: #c0392b; opacity: 1; }
+
+/* Per-file purge failures: same treatment as duplicate paths — small,
+   monospace, and wrapping so a long path never widens the window. */
+.purge-failure-details { list-style: none; padding: 0.3rem 0 0; margin: 0; }
+.purge-failure-details li {
+  font-family: ui-monospace, monospace;
+  font-size: 0.8rem;
+  opacity: 0.85;
+  overflow-wrap: anywhere;
+}
 
 /* Update status toast: a small card pinned to the bottom corner, not a
    modal — checking and downloading must never block the app, and the

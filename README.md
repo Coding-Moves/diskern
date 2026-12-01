@@ -1,5 +1,7 @@
 # Diskern
 
+Diskern is an MIT-licensed [Coding Moves Open Source](https://codingmoves.com/open-source/) project. Its source, releases, development guide and contribution instructions are public.
+
 [![CI](https://github.com/Coding-Moves/diskern/actions/workflows/ci.yml/badge.svg)](https://github.com/Coding-Moves/diskern/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -83,7 +85,6 @@ See [docs/RELEASING.md](docs/RELEASING.md). Short version: set the two
 updater-key secrets once, then `git tag vX.Y.Z && git push --tags`.
 
 ## Contributing
-
 Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for
 setup and guidelines, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 for how the pieces fit together.
