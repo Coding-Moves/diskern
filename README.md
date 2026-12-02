@@ -64,7 +64,8 @@ docs/                 architecture and release docs
 Project docs live in [docs/](docs/README.md) — [running
 locally](docs/DEVELOPMENT.md), architecture, the [rules
 database](docs/RULES.md), an [FAQ](docs/FAQ.md), and release
-instructions. Each section has its own README:
+instructions. New users should begin with the [safe first-run
+guide](docs/FIRST-RUN.md). Each section has its own README:
 [core](crates/diskern-core/README.md) ·
 [cli](crates/diskern-cli/README.md) ·
 [app](app/README.md) ·
