@@ -6,6 +6,18 @@ test("the stylesheet handles prefers-reduced-motion", () => {
   assert.match(css, /@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)/);
 });
 
+test("keyboard focus has a visible ring without styling ordinary focus", () => {
+  const focusVisible = css.match(/(?:^|\n)\s*:focus-visible\s*\{([^}]*)\}/);
+  assert.ok(focusVisible, "native controls need a shared keyboard focus style");
+  assert.match(focusVisible[1], /outline\s*:\s*3px\s+solid\s+#3498db/i);
+  assert.match(focusVisible[1], /outline-offset\s*:\s*3px/);
+  assert.doesNotMatch(
+    css,
+    /(?:^|\n)\s*:focus\s*\{/,
+    "ordinary pointer focus must not receive the keyboard ring"
+  );
+});
+
 test("reduced motion collapses animations and transitions", () => {
   const block = reducedMotionBlock();
   assert.match(block, /animation-duration\s*:\s*0(\.\d+)?m?s\b/);

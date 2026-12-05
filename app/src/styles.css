@@ -18,6 +18,12 @@ body { margin: 0; }
 .header-mark { width: 1.55rem; height: 1.55rem; color: #3498db; }
 .empty { text-align: center; padding: 4rem 0; }
 button { padding: 0.6rem 1.4rem; font-size: 1rem; cursor: pointer; }
+/* A visible focus ring helps keyboard users track every focused control.
+   :focus-visible keeps ordinary pointer clicks free of the ring. */
+:focus-visible {
+  outline: 3px solid #3498db;
+  outline-offset: 3px;
+}
 .error { color: #c0392b; }
 
 /* Visually hidden but still in the accessibility tree — for text that
