@@ -109,3 +109,12 @@ test("top categories summary has compact card styling", () => {
 });
 
 
+
+test("buttons show a focus ring only for keyboard focus", () => {
+  assert.match(
+    css,
+    /button:focus-visible\s*\{[^}]*outline\s*:\s*2px\s+solid\b/s,
+    "keyboard users need a visible focus ring on buttons"
+  );
+  assert.doesNotMatch(css, /button:focus\s*\{[^}]*outline/s);
+});

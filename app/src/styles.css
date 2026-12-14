@@ -18,6 +18,9 @@ body { margin: 0; }
 .header-mark { width: 1.55rem; height: 1.55rem; color: #3498db; }
 .empty { text-align: center; padding: 4rem 0; }
 button { padding: 0.6rem 1.4rem; font-size: 1rem; cursor: pointer; }
+/* Keyboard focus must be visible; mouse clicks (which do not match
+   :focus-visible in most browsers) get no ring. */
+button:focus-visible { outline: 2px solid #3498db; outline-offset: 3px; }
 .error { color: #c0392b; }
 
 /* Visually hidden but still in the accessibility tree — for text that
