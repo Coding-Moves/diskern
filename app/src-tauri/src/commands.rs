@@ -211,6 +211,17 @@ struct DedupProgressState {
     total: AtomicU64,
 }
 
+fn record_dedup_progress(state: &DedupProgressState, dup: diskern_core::dedup::DuplicateProgress) {
+    state.total.store(dup.candidates_total, Ordering::Relaxed);
+    if dup.candidates_hashed == 0 {
+        state.hashed.store(0, Ordering::Relaxed);
+    } else {
+        state
+            .hashed
+            .fetch_max(dup.candidates_hashed, Ordering::Relaxed);
+    }
+}
+
 #[derive(Clone, Serialize)]
 struct ScanProgressPayload {
     files_seen: u64,
@@ -412,14 +423,7 @@ pub async fn start_scan(
                     &report::ReportOptions::default(),
                     &progress_for_scan.cancelled,
                     |stage| set_scan_phase(&phase_for_scan, phase_for_report_stage(stage)),
-                    |dup| {
-                        dedup_for_scan
-                            .total
-                            .store(dup.candidates_total, Ordering::Relaxed);
-                        dedup_for_scan
-                            .hashed
-                            .store(dup.candidates_hashed, Ordering::Relaxed);
-                    },
+                    |dup| record_dedup_progress(&dedup_for_scan, dup),
                 ))
             }
             // The user asked for this. `None` means "cancelled", which the
@@ -828,5 +832,34 @@ mod tests {
         let second_out = dir.path().join("stale.json");
         assert!(export_from_authoritative(&authority, &second_out).is_err());
         assert!(!second_out.exists());
+    }
+
+    #[test]
+    fn dedup_progress_never_moves_backwards_under_out_of_order_updates() {
+        let state = DedupProgressState::default();
+        record_dedup_progress(
+            &state,
+            diskern_core::dedup::DuplicateProgress {
+                candidates_hashed: 0,
+                candidates_total: 100,
+            },
+        );
+        record_dedup_progress(
+            &state,
+            diskern_core::dedup::DuplicateProgress {
+                candidates_hashed: 100,
+                candidates_total: 100,
+            },
+        );
+        record_dedup_progress(
+            &state,
+            diskern_core::dedup::DuplicateProgress {
+                candidates_hashed: 96,
+                candidates_total: 100,
+            },
+        );
+
+        assert_eq!(state.total.load(Ordering::Relaxed), 100);
+        assert_eq!(state.hashed.load(Ordering::Relaxed), 100);
     }
 }

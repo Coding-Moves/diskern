@@ -170,15 +170,36 @@ function FindingRow({ f, quarantineDir, onQuarantined, actionsDisabled = false }
   );
 }
 
-function CategorySection({ title, items, defaultOpen, quarantineDir, onQuarantined, actionsDisabled = false }) {
+function CategorySection({
+  title,
+  items,
+  defaultOpen,
+  quarantineDir,
+  onQuarantined,
+  actionsDisabled = false,
+  filterActive = false,
+}) {
   const [isOpen, setIsOpen] = useState(defaultOpen);
+  const [filterOpen, setFilterOpen] = useState(true);
+  useEffect(() => {
+    if (filterActive) setFilterOpen(true);
+  }, [filterActive]);
+
   if (items.length === 0) return null;
+  const effectiveOpen = filterActive ? filterOpen : isOpen;
+  const toggleOpen = () => {
+    if (filterActive) {
+      setFilterOpen((open) => !open);
+    } else {
+      setIsOpen((open) => !open);
+    }
+  };
   const total = items.reduce((s, f) => s + f.reclaimable, 0);
 
   return (
     <section className="verdict-group">
-      <button className="group-header" onClick={() => setIsOpen(!isOpen)}>
-        <span className={`chevron${isOpen ? " open" : ""}`}>▸</span>
+      <button className="group-header" onClick={toggleOpen}>
+        <span className={`chevron${effectiveOpen ? " open" : ""}`}>▸</span>
         {title}
         <span className="group-meta">
           {items.length} item{items.length === 1 ? "" : "s"} · {humanBytes(total)}
@@ -186,7 +207,7 @@ function CategorySection({ title, items, defaultOpen, quarantineDir, onQuarantin
       </button>
       {/* The body stays mounted when closed so CSS can animate the
           collapse; visibility:hidden keeps it out of the tab order. */}
-      <div className={`group-body${isOpen ? " open" : ""}`}>
+      <div className={`group-body${effectiveOpen ? " open" : ""}`}>
         <div className="group-body-inner">
           {byCategory(items).map(([cat, catItems]) => (
             <div key={cat} className="category-block">
@@ -247,21 +268,34 @@ function TopCategoriesSummary({ items, cap = 5 }) {
   );
 }
 
-function DuplicatesSection({ sets }) {
+function DuplicatesSection({ sets, filterActive = false }) {
   const [isOpen, setIsOpen] = useState(true);
+  const [filterOpen, setFilterOpen] = useState(true);
+  useEffect(() => {
+    if (filterActive) setFilterOpen(true);
+  }, [filterActive]);
+
   if (sets.length === 0) return null;
+  const effectiveOpen = filterActive ? filterOpen : isOpen;
+  const toggleOpen = () => {
+    if (filterActive) {
+      setFilterOpen((open) => !open);
+    } else {
+      setIsOpen((open) => !open);
+    }
+  };
   const total = sets.reduce((s, d) => s + d.wasted, 0);
 
   return (
     <section className="verdict-group duplicates">
-      <button className="group-header" onClick={() => setIsOpen(!isOpen)}>
-        <span className={`chevron${isOpen ? " open" : ""}`}>▸</span>
+      <button className="group-header" onClick={toggleOpen}>
+        <span className={`chevron${effectiveOpen ? " open" : ""}`}>▸</span>
         Duplicate files
         <span className="group-meta">
           {sets.length} set{sets.length === 1 ? "" : "s"} · {humanBytes(total)} wasted
         </span>
       </button>
-      <div className={`group-body${isOpen ? " open" : ""}`}>
+      <div className={`group-body${effectiveOpen ? " open" : ""}`}>
         <div className="group-body-inner">
           <CappedList
             tag="div"
@@ -438,13 +472,16 @@ export default function App() {
         setScanning(true);
         setCancelling(false);
 
+        let scanActive = true;
         try {
           // Subscribe to live progress events emitted by the Rust command
           // roughly every 150ms while the scan runs.
           progressUnlistenRef.current = await listen("scan-progress", (event) => {
+            if (!scanActive) return;
             setLiveProgress(event.payload);
           });
           previewUnlistenRef.current = await listen("scan-preview", (event) => {
+            if (!scanActive) return;
             const payload = event.payload;
             setPreviewReport((prev) => {
               const byPath = new Map((prev?.findings ?? []).map((f) => [f.entry.path, f]));
@@ -461,6 +498,7 @@ export default function App() {
           });
 
           const result = await invoke("start_scan", { roots: [folder] });
+          scanActive = false;
           // null means the scan was cancelled. The backend has no completed
           // report authority after a cancellation, and the view was cleared when
           // this scan began.
@@ -473,8 +511,11 @@ export default function App() {
             setScannedFolder(folder);
           }
         } catch (e) {
+          scanActive = false;
+          setPreviewReport(null);
           setError(String(e));
         } finally {
+          scanActive = false;
           setScanning(false);
           setCancelling(false);
           if (progressUnlistenRef.current) {
@@ -701,7 +742,10 @@ export default function App() {
               </p>
             )}
 
-          <DuplicatesSection sets={filteredDuplicateSets} />
+          <DuplicatesSection
+            sets={filteredDuplicateSets}
+            filterActive={Boolean(normalizedFilter)}
+          />
           <CategorySection
             title="Safe to quarantine"
             items={groups.safe}
@@ -709,6 +753,7 @@ export default function App() {
             quarantineDir={quarantineDir}
             onQuarantined={handleQuarantined}
             actionsDisabled={showingPreview}
+            filterActive={Boolean(normalizedFilter)}
           />
           <CategorySection
             title="Review first"
@@ -717,16 +762,19 @@ export default function App() {
             quarantineDir={quarantineDir}
             onQuarantined={handleQuarantined}
             actionsDisabled={showingPreview}
+            filterActive={Boolean(normalizedFilter)}
           />
           <CategorySection
             title="Risky — not recommended"
             items={groups.risky}
             defaultOpen={false}
+            filterActive={Boolean(normalizedFilter)}
           />
           <CategorySection
             title="Protected — do not touch"
             items={groups.protected}
             defaultOpen={false}
+            filterActive={Boolean(normalizedFilter)}
           />
         </section>
       )}

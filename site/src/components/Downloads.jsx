@@ -161,22 +161,24 @@ function ReleaseState({ release, visitorOS }) {
         </div>
       )}
 
-      {activeDownload && (
-        <div className="download-started-banner" role="status">
-          <p>
-            <strong>{activeDownload.label}</strong> ({version}) is on its way.
-            Before your first scan, check the{' '}
-            <a href={FIRST_RUN_GUIDE} target="_blank" rel="noopener noreferrer">
-              safe first-run guide
-            </a>{' '}
-            or inspect checksums and assets on the{' '}
-            <a href={release.html_url} target="_blank" rel="noopener noreferrer">
-              GitHub release page
-            </a>
-            .
-          </p>
-        </div>
-      )}
+      <div className="download-live-region" role="status" aria-live="polite">
+        {activeDownload && (
+          <div className="download-started-banner">
+            <p>
+              <strong>{activeDownload.label}</strong> ({version}) is on its way.
+              Before your first scan, check the{' '}
+              <a href={FIRST_RUN_GUIDE} target="_blank" rel="noopener noreferrer">
+                safe first-run guide
+              </a>{' '}
+              or inspect checksums and assets on the{' '}
+              <a href={release.html_url} target="_blank" rel="noopener noreferrer">
+                GitHub release page
+              </a>
+              .
+            </p>
+          </div>
+        )}
+      </div>
 
       {visitorOS === 'mac' && (
         <p className="downloads-notes-link" style={{ marginTop: 20 }}>

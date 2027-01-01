@@ -37,5 +37,10 @@ test('Downloads renders interactive download feedback and first-run guidance', (
   assert.match(downloadsJsx, /Download started/)
   assert.match(downloadsJsx, /docs\/FIRST-RUN\.md/)
   assert.match(downloadsJsx, /download-progress-bar/)
+  assert.match(
+    downloadsJsx,
+    /<div className="download-live-region" role="status" aria-live="polite">/,
+    'download confirmation mounts inside a persistent polite live region'
+  )
   assert.match(siteCss, /@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)/)
 })

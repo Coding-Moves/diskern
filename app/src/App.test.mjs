@@ -159,5 +159,21 @@ test("completed scans support rescanning the current folder and filtering findin
   assert.match(jsx, /aria-label="Filter findings and duplicates"/);
   assert.match(jsx, /dupHashed=\{liveProgress\.dup_hashed\}/);
   assert.match(jsx, /dupTotal=\{liveProgress\.dup_total\}/);
+  assert.match(
+    jsx,
+    /filterActive=\{Boolean\(normalizedFilter\)\}/,
+    "active search filters should auto-expand matching verdict and duplicate sections"
+  );
 });
+
+test("scan errors and settled scans clear provisional previews and guard late IPC events", () => {
+  assert.match(jsx, /let scanActive = true;/);
+  assert.match(jsx, /if \(!scanActive\) return;/);
+  assert.match(
+    jsx,
+    /catch\s*\(e\)\s*\{\s*scanActive = false;\s*setPreviewReport\(null\);\s*setError\(String\(e\)\);/s,
+    "a failed scan must clear any provisional preview rows so Preview while scanning never stays stranded"
+  );
+});
+
 
