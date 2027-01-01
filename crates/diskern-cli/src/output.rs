@@ -1,66 +1,16 @@
-use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 
 pub(super) fn write_json(path: &Path, rendered: &str) -> io::Result<()> {
-    write_atomically(path, |file| {
-        file.write_all(rendered.as_bytes())?;
-        file.write_all(b"\n")
-    })
-}
-
-fn write_atomically(
-    path: &Path,
-    write: impl FnOnce(&mut File) -> io::Result<()>,
-) -> io::Result<()> {
-    let permissions = match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() => {
-            let permissions = metadata.permissions();
-            if permissions.readonly() {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "destination report is read-only",
-                ));
-            }
-            // Opening without truncation preserves the original export's OS
-            // write-permission checks, even when the parent allows replacement.
-            File::options().write(true).open(path)?;
-            Some(permissions)
-        }
-        Ok(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "destination must be a regular file; use a file path instead of a symbolic link, directory, or special file",
-            ));
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
-    };
-
-    // A bare filename has an empty parent. Keep staging beside the destination
-    // so publication stays on the same filesystem; never create parent folders.
-    let directory = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-    write(temporary.as_file_mut())?;
-    // Keep staged bytes private until the complete report has been written.
-    if let Some(permissions) = permissions {
-        temporary.as_file().set_permissions(permissions)?;
-    }
-    temporary.as_file().sync_all()?;
-
-    // persist replaces existing files on all supported platforms. Converting
-    // its error also drops the retained temporary file, cleaning up immediately.
-    temporary.persist(path).map_err(|error| error.error)?;
-    Ok(())
+    diskern_core::report::write_json_str_atomic(path, rendered)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use diskern_core::report::write_atomically;
+    use std::fs::{self, File};
+    use std::io::Write;
     use tempfile::tempdir;
 
     fn fail_after_partial_write(file: &mut File) -> io::Result<()> {

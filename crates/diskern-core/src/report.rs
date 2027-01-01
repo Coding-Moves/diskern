@@ -45,6 +45,83 @@ pub struct Report {
     pub files_scanned: u64,
 }
 
+impl Report {
+    /// Atomically serialize and publish this completed report to `path` as
+    /// pretty-printed JSON.
+    ///
+    /// Stages into a private sibling temporary file on the same filesystem,
+    /// preserves existing regular-file permissions on replacement, refuses
+    /// symlinks, directories, read-only destinations, and special files, and
+    /// `sync_all`s before atomic rename so a failed export never truncates an
+    /// earlier report or leaves half-written files behind.
+    pub fn write_json_atomic(&self, path: &std::path::Path) -> crate::Result<()> {
+        let rendered = serde_json::to_string_pretty(self)
+            .map_err(|e| crate::GenomeError::Rules(format!("could not serialize report: {e}")))?;
+        write_json_str_atomic(path, &rendered).map_err(|source| crate::GenomeError::Io {
+            path: path.to_path_buf(),
+            source,
+        })
+    }
+}
+
+/// Atomically write an already-rendered JSON report string (plus trailing
+/// newline) to `path` without truncating or following symlinks.
+pub fn write_json_str_atomic(path: &std::path::Path, rendered: &str) -> std::io::Result<()> {
+    write_atomically(path, |file| {
+        use std::io::Write;
+        file.write_all(rendered.as_bytes())?;
+        file.write_all(b"\n")
+    })
+}
+
+/// Atomically stage and replace `path` via a sibling temporary file in the
+/// same directory.
+#[doc(hidden)]
+pub fn write_atomically(
+    path: &std::path::Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::fs::{self, File};
+    use std::io;
+    use std::path::Path;
+
+    let permissions = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => {
+            let permissions = metadata.permissions();
+            if permissions.readonly() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "destination report is read-only",
+                ));
+            }
+            File::options().write(true).open(path)?;
+            Some(permissions)
+        }
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "destination must be a regular file; use a file path instead of a symbolic link, directory, or special file",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
+    write(temporary.as_file_mut())?;
+    if let Some(permissions) = permissions {
+        temporary.as_file().set_permissions(permissions)?;
+    }
+    temporary.as_file().sync_all()?;
+
+    temporary.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
 pub fn build(entries: Vec<FileEntry>, rules: &RulesDb) -> Report {
     static NEVER: AtomicBool = AtomicBool::new(false);
     build_cancellable(entries, rules, &NEVER)
@@ -789,5 +866,32 @@ mod tests {
         // 9 bytes on top, promising space the app refuses to free.
         assert_eq!(report.duplicate_sets.len(), 1);
         assert_eq!(report.total_reclaimable, 2);
+    }
+
+    #[test]
+    fn write_json_atomic_round_trips_completed_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("dk-scratch");
+        std::fs::create_dir(&tmp).unwrap();
+        std::fs::write(tmp.join("cache.bin"), b"abcd").unwrap();
+
+        let never = AtomicBool::new(false);
+        let report = build_with(
+            scan_dir(dir.path()),
+            &temp_rules(),
+            &ReportOptions::default(),
+            &never,
+        )
+        .unwrap();
+
+        let out = dir.path().join("exported-report.json");
+        report.write_json_atomic(&out).unwrap();
+
+        let raw = std::fs::read_to_string(&out).unwrap();
+        assert!(raw.ends_with('\n'));
+        let parsed: Report = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.files_scanned, report.files_scanned);
+        assert_eq!(parsed.total_reclaimable, report.total_reclaimable);
+        assert_eq!(parsed.findings.len(), report.findings.len());
     }
 }
