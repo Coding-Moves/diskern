@@ -458,9 +458,40 @@ button { padding: 0.6rem 1.4rem; font-size: 1rem; cursor: pointer; }
   50% { opacity: 1; transform: scale(1.25); }
 }
 .update-failed .update-dot { background: #c0392b; }
-.update-copy { min-width: 0; }
+.update-copy { min-width: 0; flex: 1; }
 .update-title { margin: 0; font-size: 0.84rem; font-weight: 600; }
-.update-detail { margin: 0.15rem 0 0; font-size: 0.78rem; opacity: 0.75; }
+.update-detail {
+  margin: 0.15rem 0 0;
+  font-size: 0.78rem;
+  opacity: 0.75;
+  font-variant-numeric: tabular-nums;
+}
+.update-progress-track {
+  height: 4px;
+  margin-top: 0.45rem;
+  border-radius: 999px;
+  background: rgba(128, 128, 128, 0.2);
+  overflow: hidden;
+  position: relative;
+}
+.update-progress-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: 999px;
+  background: #3498db;
+  transform-origin: left center;
+  transition: transform 140ms ease-out;
+}
+.update-progress-indeterminate {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 40%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, #3498db, transparent);
+  animation: indeterminate 1.4s ease-in-out infinite;
+}
 /* Only a failed update needs dismissing; every other phase clears itself. */
 .update-dismiss {
   flex: none;
@@ -492,6 +523,11 @@ button { padding: 0.6rem 1.4rem; font-size: 1rem; cursor: pointer; }
   }
 
   .progress-fill-indeterminate {
+    animation: none;
+    left: 30%;
+  }
+
+  .update-progress-indeterminate {
     animation: none;
     left: 30%;
   }

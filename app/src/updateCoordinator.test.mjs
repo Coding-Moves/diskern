@@ -333,3 +333,46 @@ test("the status store notifies subscribers and forgets them", () => {
   assert.equal(getUpdateStatus(), null);
   assert.deepEqual(seen, [{ phase: "downloading", version: "0.4.0" }]);
 });
+
+test("download chunk events publish live byte progress without breaking install flow", async () => {
+  const statuses = [];
+  const checkForUpdates = createUpdateChecker({
+    state: createAppState(),
+    onStatus: (s) => statuses.push(s),
+    confirm: () => true,
+    warn: () => {},
+    relaunch: async () => {},
+    check: async () => ({
+      version: "0.5.0",
+      download: async (onEvent) => {
+        onEvent({ event: "Started", data: { contentLength: 1000 } });
+        onEvent({ event: "Progress", data: { chunkLength: 400 } });
+        onEvent({ event: "Progress", data: { chunkLength: 600 } });
+        onEvent({ event: "Finished" });
+      },
+      install: async () => {},
+    }),
+  });
+
+  assert.equal(await checkForUpdates(), "installed");
+  const downloads = statuses.filter((s) => s?.phase === "downloading");
+  assert.equal(downloads.length, 5);
+  assert.deepEqual(downloads[1], {
+    phase: "downloading",
+    version: "0.5.0",
+    downloadedBytes: 0,
+    totalBytes: 1000,
+  });
+  assert.deepEqual(downloads[2], {
+    phase: "downloading",
+    version: "0.5.0",
+    downloadedBytes: 400,
+    totalBytes: 1000,
+  });
+  assert.deepEqual(downloads.at(-1), {
+    phase: "downloading",
+    version: "0.5.0",
+    downloadedBytes: 1000,
+    totalBytes: 1000,
+  });
+});

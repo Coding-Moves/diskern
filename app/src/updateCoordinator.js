@@ -118,8 +118,43 @@ export function createUpdateChecker({
       }
 
       // Download now, install on user confirmation, never mid-operation.
+      let downloadedBytes = 0;
+      let totalBytes = 0;
       onStatus({ phase: "downloading", version: update.version });
-      await update.download();
+      await update.download((event) => {
+        if (!event || typeof event !== "object") return;
+        if (event.event === "Started") {
+          const len = Number(event.data?.contentLength ?? 0);
+          if (Number.isFinite(len) && len > 0) totalBytes = len;
+          onStatus({
+            phase: "downloading",
+            version: update.version,
+            downloadedBytes,
+            totalBytes,
+          });
+        } else if (event.event === "Progress") {
+          const chunk = Number(event.data?.chunkLength ?? 0);
+          if (Number.isFinite(chunk) && chunk > 0) {
+            downloadedBytes += chunk;
+            onStatus({
+              phase: "downloading",
+              version: update.version,
+              downloadedBytes,
+              totalBytes,
+            });
+          }
+        } else if (event.event === "Finished") {
+          if (totalBytes > 0 && downloadedBytes < totalBytes) {
+            downloadedBytes = totalBytes;
+          }
+          onStatus({
+            phase: "downloading",
+            version: update.version,
+            downloadedBytes,
+            totalBytes,
+          });
+        }
+      });
 
       // Work is running: say the update is waiting rather than dropping it
       // silently — the prompt lands as soon as the app goes quiet.
