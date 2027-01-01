@@ -4,8 +4,9 @@
 use crate::{
     dedup, graph, risk, rules::RulesDb, Category, FileEntry, FileIdentity, Finding, Verdict,
 };
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,14 +81,30 @@ pub fn build_with(
 /// needs an explicit "not actionable yet" contract rather than pretending the
 /// final report exists before these stages finish.
 pub fn build_with_progress<F>(
+    entries: Vec<FileEntry>,
+    rules: &RulesDb,
+    opts: &ReportOptions,
+    cancelled: &AtomicBool,
+    progress: F,
+) -> Option<Report>
+where
+    F: FnMut(ReportStage),
+{
+    build_with_detailed_progress(entries, rules, opts, cancelled, progress, |_| {})
+}
+
+/// [`build_with_progress`] plus live duplicate-hashing candidate counters.
+pub fn build_with_detailed_progress<F, D>(
     mut entries: Vec<FileEntry>,
     rules: &RulesDb,
     opts: &ReportOptions,
     cancelled: &AtomicBool,
     mut progress: F,
+    dedup_progress: D,
 ) -> Option<Report>
 where
     F: FnMut(ReportStage),
+    D: Fn(dedup::DuplicateProgress) + Sync,
 {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -106,31 +123,52 @@ where
     // and drop the rest, and dropping a driver store copy is not on offer
     // — and hashing it is time spent producing a number nobody can use.
     //
-    // Classification is cheap per entry, but a home directory is millions
-    // of them, so it happens once and the answer is kept.
+    // Classification is independent per entry, so running it across rayon's
+    // worker pool turns millions of glob + ancestor lookups into sub-second
+    // parallel work. Parent-directory reference counts are also memoized per
+    // unique directory first when the impact graph is non-empty.
     progress(ReportStage::ClassifyingEntries);
-    let mut verdicts: Vec<Classified> = Vec::with_capacity(entries.len());
+    let mut dir_refs: HashMap<&std::path::Path, usize> = HashMap::new();
     for entry in &entries {
-        if cancelled.load(Ordering::Relaxed) {
-            return None;
+        if let Some(parent) = entry.path.parent() {
+            dir_refs
+                .entry(parent)
+                .or_insert_with(|| impact.referencing_projects(&entry.path));
         }
-        let (category, base, rule) = rules.classify(&entry.path);
-        // Evidence can only make a verdict more cautious, never less.
-        let referenced_by = impact.referencing_projects(&entry.path);
-        let verdict = risk::downgrade(base, referenced_by);
-        verdicts.push(Classified {
-            category,
-            verdict,
-            rule,
-            referenced_by,
-        });
     }
 
+    let verdicts: Vec<Option<Classified>> = entries
+        .par_iter()
+        .map(|entry| {
+            if cancelled.load(Ordering::Relaxed) {
+                return None;
+            }
+            let (category, base, rule) = rules.classify(&entry.path);
+            let referenced_by = entry
+                .path
+                .parent()
+                .and_then(|parent| dir_refs.get(parent).copied())
+                .unwrap_or_else(|| impact.referencing_projects(&entry.path));
+            let verdict = risk::downgrade(base, referenced_by);
+            Some(Classified {
+                category,
+                verdict,
+                rule,
+                referenced_by,
+            })
+        })
+        .collect();
+    if cancelled.load(Ordering::Relaxed) {
+        return None;
+    }
+    let verdicts: Vec<Classified> = verdicts.into_iter().collect::<Option<Vec<_>>>()?;
+
     progress(ReportStage::FindingDuplicates);
-    let duplicate_sets = dedup::find_duplicates_filtered(
+    let duplicate_sets = dedup::find_duplicates_filtered_with_progress(
         &mut entries,
         |i, e| e.size >= opts.dedup_min_size && is_actionable(verdicts[i].verdict),
         cancelled,
+        dedup_progress,
     )?;
     let files_scanned = entries.len() as u64;
 
