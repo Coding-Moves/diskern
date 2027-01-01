@@ -21,9 +21,9 @@ const FEATURES = [
   },
   {
     icon: NoTrashIcon,
-    title: 'Never hard-deletes',
+    title: 'Reversible quarantine',
     description:
-      'Anything you remove goes to your OS trash/recycle bin first — Diskern never permanently erases a file on your behalf.',
+      'Reviewed items move into a manifest-backed quarantine first so you can restore them to their original path anytime before emptying.',
   },
 ]
 
