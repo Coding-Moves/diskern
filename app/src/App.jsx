@@ -6,10 +6,15 @@ import React, {
   useSyncExternalStore,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
 import { appLocalDataDir, join } from "@tauri-apps/api/path";
 import { visibleDuplicateSets } from "./duplicates.js";
+import {
+  filterDuplicateSets,
+  filterFindings,
+  normalizeFilterQuery,
+} from "./filter.js";
 import {
   runAppOperation,
   getUpdateStatus,
@@ -290,14 +295,18 @@ export default function App() {
   const [scannedFolder, setScannedFolder] = useState(null);
   const [scanning, setScanning] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [filterQuery, setFilterQuery] = useState("");
   const [error, setError] = useState(null);
-  // Set when a scan ends because the user stopped it. Not an error — it
-  // renders as a plain note, and any previous report stays on screen.
+  // Set when a scan ends because the user stopped it or exported a report.
+  // Not an error — it renders as a plain note, and any current report stays on screen.
   const [notice, setNotice] = useState(null);
   const [liveProgress, setLiveProgress] = useState({
     files_seen: 0,
     bytes_seen: 0,
     phase: "Walking files",
+    dup_hashed: 0,
+    dup_total: 0,
   });
   // Paths already quarantined this session, and the bytes they accounted for.
   // Rows in this set are filtered out of the view; reclaimed is subtracted
@@ -335,6 +344,8 @@ export default function App() {
 
   const displayedReport = report ?? previewReport;
   const showingPreview = Boolean(previewReport && !report);
+  const canExportReport = Boolean(report && !scanning);
+  const normalizedFilter = normalizeFilterQuery(filterQuery);
 
   const visibleFindings = useMemo(() => {
     if (!displayedReport) return [];
@@ -342,9 +353,14 @@ export default function App() {
     return displayedReport.findings.filter((f) => !quarantinedPaths.has(f.entry.path));
   }, [displayedReport, quarantinedPaths]);
 
+  const filteredFindings = useMemo(
+    () => filterFindings(visibleFindings, filterQuery, CATEGORY_LABEL),
+    [visibleFindings, filterQuery]
+  );
+
   const groups = useMemo(
-    () => (displayedReport ? groupFindings(visibleFindings) : null),
-    [displayedReport, visibleFindings]
+    () => (displayedReport ? groupFindings(filteredFindings) : null),
+    [displayedReport, filteredFindings]
   );
 
   const duplicateSets = useMemo(
@@ -353,6 +369,11 @@ export default function App() {
         ? visibleDuplicateSets(displayedReport.duplicate_sets, quarantinedPaths)
         : [],
     [displayedReport, quarantinedPaths]
+  );
+
+  const filteredDuplicateSets = useMemo(
+    () => filterDuplicateSets(duplicateSets, filterQuery),
+    [duplicateSets, filterQuery]
   );
 
   function handleQuarantined(finding) {
@@ -392,18 +413,10 @@ export default function App() {
     }
   }
 
-  async function runScan() {
+  async function runScanForFolder(folder) {
+    if (!folder) return;
     setError(null);
     setNotice(null);
-
-    let folder;
-    try {
-      folder = await open({ directory: true, multiple: false });
-    } catch (e) {
-      setError(`Couldn't open the folder picker: ${e}`);
-      return;
-    }
-    if (!folder) return;
 
     try {
       await runAppOperation(async () => {
@@ -412,9 +425,16 @@ export default function App() {
         setReport(null);
         setPreviewReport(null);
         setScannedFolder(null);
+        setFilterQuery("");
         setQuarantinedPaths(new Set());
         setReclaimed(0);
-        setLiveProgress({ files_seen: 0, bytes_seen: 0, phase: "Walking files" });
+        setLiveProgress({
+          files_seen: 0,
+          bytes_seen: 0,
+          phase: "Walking files",
+          dup_hashed: 0,
+          dup_total: 0,
+        });
         setScanning(true);
         setCancelling(false);
 
@@ -472,6 +492,52 @@ export default function App() {
     }
   }
 
+  async function runScan() {
+    setError(null);
+    setNotice(null);
+
+    let folder;
+    try {
+      folder = await open({ directory: true, multiple: false });
+    } catch (e) {
+      setError(`Couldn't open the folder picker: ${e}`);
+      return;
+    }
+    if (!folder) return;
+
+    await runScanForFolder(folder);
+  }
+
+  async function exportReport() {
+    if (!canExportReport || exporting) return;
+    setError(null);
+    setNotice(null);
+
+    let destination;
+    try {
+      destination = await save({
+        defaultPath: "diskern-report.json",
+        filters: [{ name: "JSON report", extensions: ["json"] }],
+      });
+    } catch (e) {
+      setError(`Couldn't open the save dialog: ${e}`);
+      return;
+    }
+    if (!destination) return;
+
+    setExporting(true);
+    try {
+      await runAppOperation(async () => {
+        await invoke("export_report", { destination });
+      });
+      setNotice(`Exported report to ${destination}`);
+    } catch (e) {
+      setError(`Couldn't export report: ${e}`);
+    } finally {
+      setExporting(false);
+    }
+  }
+
   return (
     <main className="shell">
       <header>
@@ -509,6 +575,8 @@ export default function App() {
               filesSeen={liveProgress.files_seen}
               bytesSeen={liveProgress.bytes_seen}
               phase={liveProgress.phase}
+              dupHashed={liveProgress.dup_hashed}
+              dupTotal={liveProgress.dup_total}
               onCancel={cancelScan}
               cancelling={cancelling}
             />
@@ -544,14 +612,35 @@ export default function App() {
             </p>
           )}
 
-          <button onClick={runScan} disabled={scanning}>
-            {scanning ? "Scanning…" : "Scan a different folder"}
-          </button>
+          <div className="report-toolbar">
+            <button onClick={runScan} disabled={scanning}>
+              {scanning ? "Scanning…" : "Scan a different folder"}
+            </button>
+            {scannedFolder && !scanning && (
+              <button
+                className="secondary-btn"
+                onClick={() => runScanForFolder(scannedFolder)}
+              >
+                Rescan folder
+              </button>
+            )}
+            {canExportReport && (
+              <button
+                className="secondary-btn export-btn"
+                onClick={exportReport}
+                disabled={exporting}
+              >
+                {exporting ? "Exporting…" : "Export report"}
+              </button>
+            )}
+          </div>
           {scanning && (
             <ScanningIndicator
               filesSeen={liveProgress.files_seen}
               bytesSeen={liveProgress.bytes_seen}
               phase={liveProgress.phase}
+              dupHashed={liveProgress.dup_hashed}
+              dupTotal={liveProgress.dup_total}
               onCancel={cancelScan}
               cancelling={cancelling}
             />
@@ -567,7 +656,52 @@ export default function App() {
 
           <TopCategoriesSummary items={visibleFindings} />
 
-          <DuplicatesSection sets={duplicateSets} />
+          {(visibleFindings.length > 0 || duplicateSets.length > 0) && (
+            <div className="filter-bar">
+              <input
+                type="search"
+                className="filter-input"
+                value={filterQuery}
+                onChange={(e) => setFilterQuery(e.target.value)}
+                placeholder="Filter paths, categories, or matched rules…"
+                aria-label="Filter findings and duplicates"
+              />
+              {normalizedFilter && (
+                <>
+                  <span className="filter-meta">
+                    {filteredFindings.length.toLocaleString()} of{" "}
+                    {visibleFindings.length.toLocaleString()} findings
+                  </span>
+                  <button
+                    type="button"
+                    className="filter-clear-btn"
+                    onClick={() => setFilterQuery("")}
+                  >
+                    Clear
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
+          {!showingPreview &&
+            visibleFindings.length === 0 &&
+            duplicateSets.length === 0 && (
+              <p className="clean-scan-note">
+                No matching caches, risky stores, or duplicate sets were found in this
+                folder.
+              </p>
+            )}
+
+          {normalizedFilter &&
+            filteredFindings.length === 0 &&
+            filteredDuplicateSets.length === 0 && (
+              <p className="filter-empty-note">
+                No findings or duplicate sets match &ldquo;{filterQuery.trim()}&rdquo;.
+              </p>
+            )}
+
+          <DuplicatesSection sets={filteredDuplicateSets} />
           <CategorySection
             title="Safe to quarantine"
             items={groups.safe}

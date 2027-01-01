@@ -120,4 +120,10 @@ test("top categories summary has compact card styling", () => {
   assert.match(css, /\.top-category-size\s*\{[^}]*font-family\s*:\s*ui-monospace/s);
 });
 
+test("report toolbar and findings filter bar stay responsive without layout shift", () => {
+  assert.match(css, /\.report-toolbar\s*\{[^}]*display\s*:\s*flex\b/s);
+  assert.match(css, /\.filter-bar\s*\{[^}]*display\s*:\s*flex\b/s);
+  assert.match(css, /\.filter-input\s*\{[^}]*border-radius\s*:/s);
+});
+
 

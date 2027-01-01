@@ -143,3 +143,21 @@ test("shows a compact top-categories summary above the detailed results", () => 
   assert.ok(summaryIdx < categorySectionIdx, "TopCategoriesSummary must render above CategorySection");
 });
 
+test("export report is offered only for completed authoritative reports, never previews", () => {
+  assert.match(
+    jsx,
+    /const canExportReport = Boolean\(report && !scanning\);/,
+    "previewReport or an active scan must never enable report export"
+  );
+  assert.match(jsx, /invoke\("export_report",\s*\{\s*destination\s*\}\)/);
+  assert.match(jsx, /defaultPath:\s*"diskern-report\.json"/);
+  assert.match(jsx, /Couldn't export report:/);
+});
+
+test("completed scans support rescanning the current folder and filtering findings", () => {
+  assert.match(jsx, /Rescan folder/);
+  assert.match(jsx, /aria-label="Filter findings and duplicates"/);
+  assert.match(jsx, /dupHashed=\{liveProgress\.dup_hashed\}/);
+  assert.match(jsx, /dupTotal=\{liveProgress\.dup_total\}/);
+});
+

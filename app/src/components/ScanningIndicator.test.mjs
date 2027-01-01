@@ -7,8 +7,8 @@ const scan = readFileSync(new URL("./ScanningIndicator.jsx", import.meta.url), "
 test("the scan panel keeps the same props contract", () => {
   assert.match(
     scan,
-    /function ScanningIndicator\(\{ filesSeen, bytesSeen, phase, onCancel, cancelling \}\)/,
-    "filesSeen / bytesSeen / onCancel / cancelling must keep working as today"
+    /function ScanningIndicator\(\{\s*filesSeen,\s*bytesSeen,\s*phase,\s*dupHashed = 0,\s*dupTotal = 0,\s*onCancel,\s*cancelling,?\s*\}\)/s,
+    "filesSeen / bytesSeen / phase / onCancel / cancelling must keep working with optional dupHashed and dupTotal defaults"
   );
 });
 
@@ -58,4 +58,12 @@ test("cancel still works the same way", () => {
   assert.match(scan, /onClick=\{onCancel\}/);
   assert.match(scan, /disabled=\{cancelling\}/);
   assert.match(scan, /cancelling \? "Stopping…" : "Cancel scan"/);
+});
+
+test("duplicate candidate hashing renders candidate counts and a scaleX bar when total is known", () => {
+  assert.match(scan, /phase === "Checking duplicate candidates" && dupTotal > 0/);
+  assert.match(scan, /className="progress-dup-count"/);
+  assert.match(scan, /candidates hashed/);
+  assert.match(scan, /className="progress-fill-determinate"/);
+  assert.match(scan, /scaleX\(\$\{dupRatio\}\)/);
 });
