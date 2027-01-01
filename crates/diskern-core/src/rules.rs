@@ -33,26 +33,33 @@ pub struct Rule {
 pub struct RulesDb {
     pub version: u32,
     pub rules: Vec<Rule>,
-    /// One compiled matcher per rule, in rule order. Built on the first
-    /// `classify` and reused after: a home directory is millions of
-    /// entries, and compiling a glob per entry would cost more than the
-    /// walk that found them.
+    /// Single combined automaton across all rules, plus a pattern-index ->
+    /// rule-index table. Built on the first `classify` and reused after: a
+    /// home directory is millions of entries, and matching one combined
+    /// `GlobSet` beats testing 17 separate `GlobSet`s sequentially for every
+    /// unmatched user file.
     ///
     /// Skipped by serde and rebuilt on demand, so a db that arrives over
     /// the wire behaves exactly like one built here.
     #[serde(skip)]
-    matchers: OnceLock<Vec<GlobSet>>,
+    compiled: OnceLock<CompiledRules>,
 }
 
-/// Hand-written because `OnceLock<GlobSet>` isn't `Clone`. A clone starts
-/// with an empty cache rather than sharing one — the rules are the value,
-/// the compiled form is an optimization.
+#[derive(Debug)]
+struct CompiledRules {
+    set: GlobSet,
+    pattern_to_rule: Vec<usize>,
+}
+
+/// Hand-written because `OnceLock` isn't `Clone`. A clone starts with an
+/// empty cache rather than sharing one — the rules are the value, the
+/// compiled form is an optimization.
 impl Clone for RulesDb {
     fn clone(&self) -> Self {
         Self {
             version: self.version,
             rules: self.rules.clone(),
-            matchers: OnceLock::new(),
+            compiled: OnceLock::new(),
         }
     }
 }
@@ -71,7 +78,7 @@ impl RulesDb {
         Self {
             version,
             rules,
-            matchers: OnceLock::new(),
+            compiled: OnceLock::new(),
         }
     }
 
@@ -120,25 +127,50 @@ impl RulesDb {
     /// Protected rules are listed first for exactly that reason.
     pub fn classify(&self, path: &std::path::Path) -> (Category, Verdict, Option<&Rule>) {
         let p = normalize(path);
-        let candidate = std::path::Path::new(&p);
-        for (rule, matcher) in self.rules.iter().zip(self.matchers()) {
-            if matcher.is_match(candidate) {
-                return (rule.category, rule.verdict, Some(rule));
-            }
+        let compiled = self.compiled();
+        let mut matches = Vec::new();
+        compiled.set.matches_into(p.as_ref(), &mut matches);
+        if let Some(rule_ix) = matches
+            .into_iter()
+            .filter_map(|pat_ix| compiled.pattern_to_rule.get(pat_ix).copied())
+            .min()
+        {
+            let rule = &self.rules[rule_ix];
+            return (rule.category, rule.verdict, Some(rule));
         }
         (Category::Unknown, Verdict::Review, None)
     }
 
-    fn matchers(&self) -> &[GlobSet] {
-        self.matchers
-            .get_or_init(|| self.rules.iter().map(compile).collect())
+    fn compiled(&self) -> &CompiledRules {
+        self.compiled.get_or_init(|| compile_all(&self.rules))
     }
 }
 
 /// Lowercase, `/`-separated. Windows hands us `C:\Users\...`; the rules
 /// are written once, in one shape, and the path is bent to fit them.
-pub(crate) fn normalize(path: &std::path::Path) -> String {
-    path.to_string_lossy().replace('\\', "/").to_lowercase()
+/// Fast-path avoids intermediate allocations when no backslash or uppercase
+/// ASCII/Unicode appears.
+pub(crate) fn normalize(path: &std::path::Path) -> std::borrow::Cow<'_, str> {
+    let raw = path.to_string_lossy();
+    if !raw
+        .bytes()
+        .any(|b| b == b'\\' || b.is_ascii_uppercase() || !b.is_ascii())
+    {
+        return raw;
+    }
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch == '\\' {
+            out.push('/');
+        } else if ch.is_ascii() {
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            for lower in ch.to_lowercase() {
+                out.push(lower);
+            }
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 /// `literal_separator` is the whole reason this module compiles globs at
@@ -152,24 +184,32 @@ fn build_glob(pattern: &str) -> std::result::Result<Glob, globset::Error> {
 /// panicking inside `classify` — would take the whole scan down over one
 /// bad line in a rules file that may not even be ours. `patterns_compile`
 /// below keeps the shipped db honest.
-fn compile(rule: &Rule) -> GlobSet {
+fn compile_all(rules: &[Rule]) -> CompiledRules {
     let mut builder = GlobSetBuilder::new();
-    for pattern in &rule.patterns {
-        match build_glob(pattern) {
-            Ok(glob) => {
-                builder.add(glob);
+    let mut pattern_to_rule = Vec::new();
+    for (rule_ix, rule) in rules.iter().enumerate() {
+        for pattern in &rule.patterns {
+            match build_glob(pattern) {
+                Ok(glob) => {
+                    builder.add(glob);
+                    pattern_to_rule.push(rule_ix);
+                }
+                Err(e) => tracing::warn!(
+                    rule = %rule.id,
+                    pattern = %pattern,
+                    "ignoring rule pattern that is not a valid glob: {e}"
+                ),
             }
-            Err(e) => tracing::warn!(
-                rule = %rule.id,
-                pattern = %pattern,
-                "ignoring rule pattern that is not a valid glob: {e}"
-            ),
         }
     }
-    builder.build().unwrap_or_else(|e| {
-        tracing::warn!(rule = %rule.id, "rule matches nothing: {e}");
+    let set = builder.build().unwrap_or_else(|e| {
+        tracing::warn!("rules database compiled to empty matcher: {e}");
         GlobSet::empty()
-    })
+    });
+    CompiledRules {
+        set,
+        pattern_to_rule,
+    }
 }
 
 #[cfg(test)]
