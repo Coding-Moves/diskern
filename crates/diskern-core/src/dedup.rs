@@ -99,21 +99,48 @@ where
         .map(|(i, e)| eligible(i, e))
         .collect();
 
-    // Stage 1: bucket by size, keeping at most one representative per hard-link
-    // FileIdentity. Two hard-linked names share the same underlying inode and
-    // can never form a duplicate set on their own, so hashing both wastes I/O.
-    let mut seen_identities = HashSet::new();
-    let mut by_size: HashMap<u64, Vec<usize>> = HashMap::new();
+    // Stage 1: bucket by size, keeping one canonical representative (smallest
+    // path) per hard-link FileIdentity. Two hard-linked names share the same
+    // underlying inode and can never form a duplicate set on their own, so
+    // hashing both wastes I/O; choosing the lexicographically smallest path
+    // keeps output deterministic even when the parallel directory walk is unsorted.
+    let mut identity_groups: HashMap<crate::FileIdentity, (usize, Vec<usize>)> = HashMap::new();
+    let mut unidentifiable: Vec<usize> = Vec::new();
     for (i, e) in entries.iter().enumerate() {
         if !keep[i] {
             continue;
         }
         if let Some(id) = e.identity {
-            if !seen_identities.insert(id) {
-                continue;
+            match identity_groups.entry(id) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert((i, Vec::new()));
+                }
+                std::collections::hash_map::Entry::Occupied(mut slot) => {
+                    let (rep, aliases) = slot.get_mut();
+                    if e.path < entries[*rep].path {
+                        let prev_rep = *rep;
+                        *rep = i;
+                        aliases.push(prev_rep);
+                    } else {
+                        aliases.push(i);
+                    }
+                }
             }
+        } else {
+            unidentifiable.push(i);
         }
-        by_size.entry(e.size).or_default().push(i);
+    }
+
+    let mut by_size: HashMap<u64, Vec<usize>> = HashMap::new();
+    for i in unidentifiable {
+        by_size.entry(entries[i].size).or_default().push(i);
+    }
+    let mut aliases_by_rep: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (_id, (rep, aliases)) in identity_groups {
+        by_size.entry(entries[rep].size).or_default().push(rep);
+        if !aliases.is_empty() {
+            aliases_by_rep.insert(rep, aliases);
+        }
     }
 
     let mut small_candidates: Vec<usize> = Vec::new();
@@ -164,6 +191,9 @@ where
     candidates.extend(large_survivors);
 
     let candidates_total = candidates.len() as u64;
+    // Tick after every file when candidate count is modest (e.g. a dozen
+    // multi-GB ISOs) and throttle to at most every 32 files on huge sets.
+    let report_step = (candidates_total / 128).clamp(1, 32);
     let hashed_so_far = AtomicU64::new(0);
     on_progress(DuplicateProgress {
         candidates_hashed: 0,
@@ -182,7 +212,7 @@ where
             }
             let digest = hash_file(&entries[i].path, entries[i].size);
             let done = hashed_so_far.fetch_add(1, Ordering::Relaxed) + 1;
-            if done == candidates_total || done.is_multiple_of(32) {
+            if done == candidates_total || done.is_multiple_of(report_step) {
                 on_progress(DuplicateProgress {
                     candidates_hashed: done,
                     candidates_total,
@@ -195,6 +225,11 @@ where
         return None;
     }
     for (i, h) in hashes {
+        if let Some(aliases) = aliases_by_rep.get(&i) {
+            for &alias in aliases {
+                entries[alias].hash = h.clone();
+            }
+        }
         entries[i].hash = h;
     }
 
@@ -221,16 +256,22 @@ where
             }
 
             let size = group[0].size;
+            let mut paths: Vec<std::path::PathBuf> = group.iter().map(|e| e.path.clone()).collect();
+            paths.sort();
             Some(DuplicateSet {
                 hash: hash.to_string(),
                 size,
                 wasted: size * (group.len() as u64 - 1),
-                paths: group.iter().map(|e| e.path.clone()).collect(),
+                paths,
             })
         })
         .collect();
 
-    sets.sort_by_key(|s| std::cmp::Reverse(s.wasted)); // biggest wins first
+    sets.sort_by(|a, b| {
+        b.wasted
+            .cmp(&a.wasted)
+            .then_with(|| a.paths.first().cmp(&b.paths.first()))
+    }); // biggest wins first, deterministic tie-breaker
     Some(sets)
 }
 
@@ -279,12 +320,18 @@ fn read_up_to(file: &mut std::fs::File, buf: &mut [u8]) -> Option<usize> {
 fn hash_file(path: &std::path::Path, size: u64) -> Option<String> {
     let mut hasher = blake3::Hasher::new();
     if size >= MMAP_MIN_SIZE {
+        if std::fs::metadata(path).ok()?.len() != size {
+            return None;
+        }
         // blake3 memory-maps large files internally via update_mmap_rayon.
         hasher.update_mmap_rayon(path).ok()?;
     } else {
         // Small files (< 256 KiB): buffered read avoids mmap/munmap page-table
         // setup and teardown overhead across tens of thousands of tiny files.
         let mut file = std::fs::File::open(path).ok()?;
+        if file.metadata().ok()?.len() != size {
+            return None;
+        }
         hasher.update_reader(&mut file).ok()?;
     }
     Some(hasher.finalize().to_hex().to_string())
@@ -469,6 +516,68 @@ mod tests {
         let mut entries = scan(&opts, Arc::new(ScanProgress::default())).unwrap();
         let sets = find_duplicates(&mut entries);
 
+        assert!(sets.is_empty());
+    }
+
+    #[test]
+    fn progress_ticks_on_every_candidate_for_modest_sets_and_propagates_hard_link_hashes() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("z_link.bin");
+        let b = dir.path().join("a_link.bin");
+        let c = dir.path().join("m_copy.bin");
+        std::fs::write(&a, b"identical-payload").unwrap();
+        std::fs::hard_link(&a, &b).unwrap();
+        std::fs::write(&c, b"identical-payload").unwrap();
+
+        let opts = ScanOptions {
+            roots: vec![dir.path().to_path_buf()],
+            ..Default::default()
+        };
+        let mut entries = scan(&opts, Arc::new(ScanProgress::default())).unwrap();
+        // Force z_link before a_link to verify canonical representative choice.
+        entries.sort_by(|x, y| y.path.cmp(&x.path));
+
+        let never = AtomicBool::new(false);
+        let events = std::sync::Mutex::new(Vec::new());
+        let sets = find_duplicates_filtered_with_progress(
+            &mut entries,
+            |_, _| true,
+            &never,
+            |p| events.lock().unwrap().push(p),
+        )
+        .unwrap();
+
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].paths, vec![b, c]);
+        // Every eligible entry, including the hard-linked alias, carries the computed hash.
+        assert!(entries.iter().all(|e| e.hash.is_some()));
+
+        let recorded = events.lock().unwrap();
+        // Initial 0/2 plus both individual completions (1/2 and 2/2).
+        assert_eq!(recorded.len(), 3);
+        assert_eq!(recorded[0].candidates_hashed, 0);
+        assert_eq!(recorded[2].candidates_hashed, 2);
+    }
+
+    #[test]
+    fn file_mutated_to_different_size_after_walk_is_not_paired_at_stale_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.log");
+        let b = dir.path().join("b.log");
+        std::fs::write(&a, b"1234567890").unwrap();
+        std::fs::write(&b, b"1234567890").unwrap();
+
+        let opts = ScanOptions {
+            roots: vec![dir.path().to_path_buf()],
+            ..Default::default()
+        };
+        let mut entries = scan(&opts, Arc::new(ScanProgress::default())).unwrap();
+
+        // Both files shrink to 0 bytes after the walk recorded size=10.
+        std::fs::write(&a, b"").unwrap();
+        std::fs::write(&b, b"").unwrap();
+
+        let sets = find_duplicates(&mut entries);
         assert!(sets.is_empty());
     }
 }

@@ -188,6 +188,15 @@ where
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
 
+    // Parallel directory walks return entries in non-deterministic thread-race
+    // order. Sorting once by path makes hard-link byte attribution, duplicate
+    // sets, and equal-size finding ties 100% reproducible across runs while
+    // also grouping sibling files together in memory for directory memoization.
+    entries.par_sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    if cancelled.load(Ordering::Relaxed) {
+        return None;
+    }
+
     // The graph stage. Project roots and the dependency stores they point
     // at, worked out from the same entries the rest of the pipeline sees,
     // so a `node_modules` three live projects depend on can be told apart
@@ -250,6 +259,13 @@ where
     let files_scanned = entries.len() as u64;
 
     progress(ReportStage::PreparingFindings);
+    let mut identities_by_path: HashMap<std::path::PathBuf, FileIdentity> = HashMap::new();
+    for entry in &entries {
+        if let Some(id) = entry.identity {
+            identities_by_path.insert(entry.path.clone(), id);
+        }
+    }
+
     let mut findings = Vec::new();
     let mut counted_identities = HashSet::new();
     for (entry, class) in entries.into_iter().zip(verdicts) {
@@ -288,9 +304,13 @@ where
         });
     }
 
-    let total_reclaimable = total_reclaimable(&findings, &duplicate_sets);
+    let total_reclaimable = total_reclaimable(&findings, &duplicate_sets, &identities_by_path);
 
-    findings.sort_by_key(|f| std::cmp::Reverse(f.reclaimable));
+    findings.sort_by(|a, b| {
+        b.reclaimable
+            .cmp(&a.reclaimable)
+            .then_with(|| a.entry.path.cmp(&b.entry.path))
+    });
 
     Some(Report {
         findings,
@@ -391,11 +411,20 @@ struct Classified<'a> {
 ///
 /// So findings are counted in full, and a duplicate set adds only the
 /// redundant copies nobody has counted yet.
-fn total_reclaimable(findings: &[Finding], duplicate_sets: &[dedup::DuplicateSet]) -> u64 {
-    let counted: HashSet<&std::path::Path> = findings
+fn total_reclaimable(
+    findings: &[Finding],
+    duplicate_sets: &[dedup::DuplicateSet],
+    identities_by_path: &HashMap<std::path::PathBuf, FileIdentity>,
+) -> u64 {
+    let counted_paths: HashSet<&std::path::Path> = findings
         .iter()
         .filter(|f| f.reclaimable > 0)
         .map(|f| f.entry.path.as_path())
+        .collect();
+    let counted_identities: HashSet<FileIdentity> = findings
+        .iter()
+        .filter(|f| f.reclaimable > 0)
+        .filter_map(|f| f.entry.identity)
         .collect();
 
     let from_findings: u64 = findings.iter().map(|f| f.reclaimable).sum();
@@ -407,7 +436,12 @@ fn total_reclaimable(findings: &[Finding], duplicate_sets: &[dedup::DuplicateSet
             let already = set
                 .paths
                 .iter()
-                .filter(|p| counted.contains(p.as_path()))
+                .filter(|p| {
+                    counted_paths.contains(p.as_path())
+                        || identities_by_path
+                            .get(p.as_path())
+                            .is_some_and(|id| counted_identities.contains(id))
+                })
                 .count();
             set.size * redundant.saturating_sub(already) as u64
         })
@@ -893,5 +927,43 @@ mod tests {
         assert_eq!(parsed.files_scanned, report.files_scanned);
         assert_eq!(parsed.total_reclaimable, report.total_reclaimable);
         assert_eq!(parsed.findings.len(), report.findings.len());
+    }
+
+    #[test]
+    fn hard_link_between_finding_and_unclassified_file_shared_with_copy_counts_once() {
+        let dir = tempfile::tempdir().unwrap();
+        // `a_docs` sorts lexicographically BEFORE `z/dk-scratch`, so dedup picks
+        // `a_docs/a_link.iso` (unclassified) as the hard-link representative while
+        // `findings` counts `z/dk-scratch/z_finding.iso`. They share one inode,
+        // so acting on the finding AND deduplicating `z_copy.iso` can still only
+        // free ONE 4-byte block (the finding leaves `a_docs/a_link.iso` pinning
+        // the first inode, or vice versa — there are only 8 bytes on disk total,
+        // and one 4-byte copy must remain).
+        let docs = dir.path().join("a_docs");
+        let tmp = dir.path().join("z").join("dk-scratch");
+        std::fs::create_dir(&docs).unwrap();
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let unclassified_link = docs.join("a_link.iso");
+        let finding_link = tmp.join("z_finding.iso");
+        let real_copy = docs.join("z_copy.iso");
+        std::fs::write(&unclassified_link, b"same").unwrap();
+        std::fs::hard_link(&unclassified_link, &finding_link).unwrap();
+        std::fs::write(&real_copy, b"same").unwrap();
+
+        let never = AtomicBool::new(false);
+        let report = build_with(
+            scan_dir(dir.path()),
+            &temp_rules(),
+            &ReportOptions::default(),
+            &never,
+        )
+        .unwrap();
+
+        assert_eq!(report.findings.len(), 1);
+        assert_eq!(report.duplicate_sets.len(), 1);
+        // Two real 4-byte copies exist on disk (8 bytes total); keeping one copy
+        // leaves at most 4 bytes reclaimable, never 8.
+        assert_eq!(report.total_reclaimable, 4);
     }
 }

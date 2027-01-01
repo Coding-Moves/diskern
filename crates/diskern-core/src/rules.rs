@@ -126,15 +126,21 @@ impl RulesDb {
     /// First matching rule wins; order in the db is priority order.
     /// Protected rules are listed first for exactly that reason.
     pub fn classify(&self, path: &std::path::Path) -> (Category, Verdict, Option<&Rule>) {
+        thread_local! {
+            static MATCHES_SCRATCH: std::cell::RefCell<Vec<usize>> =
+                const { std::cell::RefCell::new(Vec::new()) };
+        }
         let p = normalize(path);
         let compiled = self.compiled();
-        let mut matches = Vec::new();
-        compiled.set.matches_into(p.as_ref(), &mut matches);
-        if let Some(rule_ix) = matches
-            .into_iter()
-            .filter_map(|pat_ix| compiled.pattern_to_rule.get(pat_ix).copied())
-            .min()
-        {
+        let best_rule = MATCHES_SCRATCH.with(|cell| {
+            let mut matches = cell.borrow_mut();
+            compiled.set.matches_into(p.as_ref(), &mut matches);
+            matches
+                .iter()
+                .filter_map(|&pat_ix| compiled.pattern_to_rule.get(pat_ix).copied())
+                .min()
+        });
+        if let Some(rule_ix) = best_rule {
             let rule = &self.rules[rule_ix];
             return (rule.category, rule.verdict, Some(rule));
         }
