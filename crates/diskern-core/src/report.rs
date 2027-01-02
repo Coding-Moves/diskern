@@ -215,11 +215,16 @@ where
     // unique directory first when the impact graph is non-empty.
     progress(ReportStage::ClassifyingEntries);
     let mut dir_refs: HashMap<&std::path::Path, usize> = HashMap::new();
-    for entry in &entries {
-        if let Some(parent) = entry.path.parent() {
-            dir_refs
-                .entry(parent)
-                .or_insert_with(|| impact.referencing_projects(&entry.path));
+    if !impact.is_empty() {
+        for entry in &entries {
+            if cancelled.load(Ordering::Relaxed) {
+                return None;
+            }
+            if let Some(parent) = entry.path.parent() {
+                dir_refs
+                    .entry(parent)
+                    .or_insert_with(|| impact.referencing_projects(parent));
+            }
         }
     }
 
@@ -230,11 +235,15 @@ where
                 return None;
             }
             let (category, base, rule) = rules.classify(&entry.path);
-            let referenced_by = entry
-                .path
-                .parent()
-                .and_then(|parent| dir_refs.get(parent).copied())
-                .unwrap_or_else(|| impact.referencing_projects(&entry.path));
+            let referenced_by = if impact.is_empty() {
+                0
+            } else {
+                entry
+                    .path
+                    .parent()
+                    .and_then(|parent| dir_refs.get(parent).copied())
+                    .unwrap_or_else(|| impact.referencing_projects(&entry.path))
+            };
             let verdict = risk::downgrade(base, referenced_by);
             Some(Classified {
                 category,

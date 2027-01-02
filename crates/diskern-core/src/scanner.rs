@@ -178,7 +178,9 @@ where
     let current_root = root.to_path_buf();
     let roots = Arc::clone(roots);
 
-    let walker = jwalk::WalkDirGeneric::<((), Option<std::fs::Metadata>)>::new(root)
+    type WalkClientState = ((), Option<(std::fs::Metadata, Option<FileIdentity>)>);
+
+    let walker = jwalk::WalkDirGeneric::<WalkClientState>::new(root)
         .follow_links(opts.follow_symlinks)
         .skip_hidden(false)
         .sort(false)
@@ -195,7 +197,10 @@ where
             });
             for entry in children.iter_mut().flatten() {
                 if entry.file_type().is_file() {
-                    entry.client_state = entry.metadata().ok();
+                    if let Ok(meta) = entry.metadata() {
+                        let identity = file_identity(&entry.path(), &meta);
+                        entry.client_state = Some((meta, identity));
+                    }
                 }
             }
         });
@@ -215,10 +220,13 @@ where
         if !entry.file_type().is_file() {
             continue;
         }
-        let meta = match entry.client_state.take() {
-            Some(meta) => meta,
+        let (meta, identity) = match entry.client_state.take() {
+            Some((meta, identity)) => (meta, identity),
             None => match entry.metadata() {
-                Ok(meta) => meta,
+                Ok(meta) => {
+                    let identity = file_identity(&entry.path(), &meta);
+                    (meta, identity)
+                }
                 Err(err) if entry.depth() == 0 => {
                     return Err(crate::GenomeError::Io {
                         path: entry.path(),
@@ -239,7 +247,7 @@ where
             modified: meta.modified().ok().and_then(to_epoch),
             accessed: meta.accessed().ok().and_then(to_epoch),
             is_symlink: entry.path_is_symlink(),
-            identity: file_identity(&entry.path(), &meta),
+            identity,
             hash: None,
         };
         on_entry(&entry);

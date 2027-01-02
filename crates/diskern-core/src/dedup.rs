@@ -2,7 +2,7 @@
 //!
 //! 1. Group by size (collapsing hard-linked identities early) — unique sizes cannot be duplicates, skip them.
 //! 2. Pre-hash a tiny 4 KiB head+tail sample for large same-size candidates (> 64 KiB) so multi-megabyte or multi-gigabyte files that differ in headers or footers never read their full payload from disk.
-//! 3. Full-hash the remaining survivors in parallel (rayon + buffered I/O for small files, mmap for large files), streaming live progress.
+//! 3. Full-hash the remaining survivors in parallel (rayon + chunked streaming I/O), streaming live progress and checking cancellation mid-file.
 //! 4. Group by hash — groups of 2+ distinct file identities are duplicate sets.
 
 use crate::FileEntry;
@@ -17,9 +17,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 /// single buffered read anyway, where opening twice would cost more than it saves.
 const PREHASH_MIN_SIZE: u64 = 64 * 1024;
 const PREHASH_SAMPLE_BYTES: usize = 4 * 1024;
-/// `update_mmap_rayon` shines on multi-megabyte files, whereas for small files
-/// `mmap` + `munmap` page-table setup/teardown syscalls dominate actual hashing.
-const MMAP_MIN_SIZE: u64 = 256 * 1024;
+/// Files at or above 256 KiB stream in 1 MiB chunks through `Hasher::update_rayon`
+/// so multi-gigabyte ISOs saturate SIMD + idle Rayon workers without `mmap`
+/// (`mmap` risks an uncatchable `SIGBUS` if another process truncates a live
+/// file mid-scan) and observe cancellation within a single 1 MiB chunk.
+const LARGE_HASH_MIN_SIZE: u64 = 256 * 1024;
+const SMALL_HASH_BUF_BYTES: usize = 64 * 1024;
+const LARGE_HASH_BUF_BYTES: usize = 1024 * 1024;
 
 /// Live progress during duplicate candidate hashing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +97,9 @@ where
     F: Fn(usize, &FileEntry) -> bool,
     P: Fn(DuplicateProgress) + Sync,
 {
+    for entry in entries.iter_mut() {
+        entry.hash = None;
+    }
     let keep: Vec<bool> = entries
         .iter()
         .enumerate()
@@ -168,7 +175,8 @@ where
                 if cancelled.load(Ordering::Relaxed) {
                     return (i, None);
                 }
-                (i, sample_hash(&entries[i].path, entries[i].size))
+                let e = &entries[i];
+                (i, sample_hash(&e.path, e.size, e.is_symlink))
             })
             .collect();
         if cancelled.load(Ordering::Relaxed) {
@@ -210,7 +218,11 @@ where
             if cancelled.load(Ordering::Relaxed) {
                 return (i, None);
             }
-            let digest = hash_file(&entries[i].path, entries[i].size);
+            let e = &entries[i];
+            let digest = hash_file(&e.path, e.size, e.is_symlink, cancelled);
+            if cancelled.load(Ordering::Relaxed) {
+                return (i, None);
+            }
             let done = hashed_so_far.fetch_add(1, Ordering::Relaxed) + 1;
             if done == candidates_total || done.is_multiple_of(report_step) {
                 on_progress(DuplicateProgress {
@@ -286,20 +298,50 @@ fn one_entry_per_file_identity(group: Vec<&FileEntry>) -> Vec<&FileEntry> {
         .collect()
 }
 
-fn sample_hash(path: &std::path::Path, size: u64) -> Option<[u8; 32]> {
-    let mut file = std::fs::File::open(path).ok()?;
+fn open_verified_file(
+    path: &std::path::Path,
+    expected_size: u64,
+    allow_symlink: bool,
+) -> Option<std::fs::File> {
+    if !allow_symlink
+        && std::fs::symlink_metadata(path)
+            .ok()?
+            .file_type()
+            .is_symlink()
+    {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() != expected_size {
+        return None;
+    }
+    Some(file)
+}
+
+fn sample_hash(path: &std::path::Path, size: u64, allow_symlink: bool) -> Option<[u8; 32]> {
+    let mut file = open_verified_file(path, size, allow_symlink)?;
     let mut hasher = blake3::Hasher::new();
     hasher.update(&size.to_le_bytes());
 
     let mut buf = [0u8; PREHASH_SAMPLE_BYTES];
     let head_read = read_up_to(&mut file, &mut buf)?;
+    if head_read != PREHASH_SAMPLE_BYTES {
+        return None;
+    }
     hasher.update(&buf[..head_read]);
 
     let tail_offset = size.saturating_sub(PREHASH_SAMPLE_BYTES as u64);
     if tail_offset > 0 {
         file.seek(SeekFrom::Start(tail_offset)).ok()?;
         let tail_read = read_up_to(&mut file, &mut buf)?;
+        if tail_read != PREHASH_SAMPLE_BYTES {
+            return None;
+        }
         hasher.update(&buf[..tail_read]);
+    }
+    if file.metadata().ok()?.len() != size {
+        return None;
     }
     Some(*hasher.finalize().as_bytes())
 }
@@ -317,22 +359,55 @@ fn read_up_to(file: &mut std::fs::File, buf: &mut [u8]) -> Option<usize> {
     Some(total)
 }
 
-fn hash_file(path: &std::path::Path, size: u64) -> Option<String> {
+fn hash_file(
+    path: &std::path::Path,
+    size: u64,
+    allow_symlink: bool,
+    cancelled: &AtomicBool,
+) -> Option<String> {
+    let mut file = open_verified_file(path, size, allow_symlink)?;
     let mut hasher = blake3::Hasher::new();
-    if size >= MMAP_MIN_SIZE {
-        if std::fs::metadata(path).ok()?.len() != size {
-            return None;
+    let mut total_read = 0u64;
+
+    if size >= LARGE_HASH_MIN_SIZE {
+        let mut buf = vec![0u8; LARGE_HASH_BUF_BYTES];
+        loop {
+            if cancelled.load(Ordering::Relaxed) {
+                return None;
+            }
+            match file.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    total_read = total_read.saturating_add(n as u64);
+                    if total_read > size {
+                        return None;
+                    }
+                    hasher.update_rayon(&buf[..n]);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return None,
+            }
         }
-        // blake3 memory-maps large files internally via update_mmap_rayon.
-        hasher.update_mmap_rayon(path).ok()?;
     } else {
-        // Small files (< 256 KiB): buffered read avoids mmap/munmap page-table
-        // setup and teardown overhead across tens of thousands of tiny files.
-        let mut file = std::fs::File::open(path).ok()?;
-        if file.metadata().ok()?.len() != size {
-            return None;
+        let mut buf = [0u8; SMALL_HASH_BUF_BYTES];
+        loop {
+            match file.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    total_read = total_read.saturating_add(n as u64);
+                    if total_read > size {
+                        return None;
+                    }
+                    hasher.update(&buf[..n]);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return None,
+            }
         }
-        hasher.update_reader(&mut file).ok()?;
+    }
+
+    if total_read != size || file.metadata().ok()?.len() != size {
+        return None;
     }
     Some(hasher.finalize().to_hex().to_string())
 }
@@ -579,5 +654,67 @@ mod tests {
 
         let sets = find_duplicates(&mut entries);
         assert!(sets.is_empty());
+    }
+
+    #[test]
+    fn reused_entries_clear_stale_hashes_and_large_files_hash_via_chunked_streaming() {
+        let dir = tempfile::tempdir().unwrap();
+        // >= 256 KiB exercises the large-file chunked `update_rayon` path.
+        let payload = vec![0x5Au8; 320 * 1024];
+        let a = dir.path().join("large_a.iso");
+        let b = dir.path().join("large_b.iso");
+        let unique = dir.path().join("unique.txt");
+        std::fs::write(&a, &payload).unwrap();
+        std::fs::write(&b, &payload).unwrap();
+        std::fs::write(&unique, b"only-one").unwrap();
+
+        let opts = ScanOptions {
+            roots: vec![dir.path().to_path_buf()],
+            ..Default::default()
+        };
+        let mut entries = scan(&opts, Arc::new(ScanProgress::default())).unwrap();
+        for e in &mut entries {
+            e.hash = Some("stale-hash-from-earlier-run".into());
+        }
+
+        let sets = find_duplicates(&mut entries);
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].size, payload.len() as u64);
+
+        let unique_entry = entries.iter().find(|e| e.path == unique).unwrap();
+        assert!(
+            unique_entry.hash.is_none(),
+            "unique-size entries must not retain stale hashes from earlier runs"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn post_walk_symlink_swap_is_not_followed_when_entry_was_regular_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("outside_target.bin");
+        let a = dir.path().join("a.bin");
+        let b = dir.path().join("b.bin");
+        std::fs::write(&target, b"secret-identical").unwrap();
+        std::fs::write(&a, b"secret-identical").unwrap();
+        std::fs::write(&b, b"before-swap-1234").unwrap();
+
+        let opts = ScanOptions {
+            roots: vec![dir.path().to_path_buf()],
+            follow_symlinks: false,
+            ..Default::default()
+        };
+        let mut entries = scan(&opts, Arc::new(ScanProgress::default())).unwrap();
+        // Exclude `outside_target.bin` so only `a.bin` and `b.bin` are compared,
+        // then swap `b.bin` on disk for a symlink to `outside_target.bin`.
+        entries.retain(|e| e.path != target);
+        std::fs::remove_file(&b).unwrap();
+        std::os::unix::fs::symlink(&target, &b).unwrap();
+
+        let sets = find_duplicates(&mut entries);
+        assert!(
+            sets.is_empty(),
+            "regular-file entry replaced by a symlink post-walk must not be followed"
+        );
     }
 }

@@ -186,6 +186,10 @@ impl ImpactGraph {
         Some(graph)
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.index.is_empty()
+    }
+
     pub fn node(&mut self, node: Node) -> NodeIndex {
         let key = match &node {
             Node::File(p) | Node::DependencyStore(p) => p.clone(),
