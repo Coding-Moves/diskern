@@ -99,3 +99,18 @@ test("the scan panel enters with transform and opacity only", () => {
   const entrance = keyframesBlock("scan-in");
   assert.doesNotMatch(entrance, LAYOUT_PROPS);
 });
+
+test("determinate duplicate-hashing fill scales with transform, never width", () => {
+  assert.match(
+    css,
+    /\.progress-fill-determinate\s*\{[^}]*transform-origin\s*:\s*left\b/s
+  );
+  assert.match(
+    css,
+    /\.progress-fill-determinate\s*\{[^}]*transition\s*:\s*transform\b/s
+  );
+  assert.match(
+    css,
+    /\.progress-dup-count\s*\{[^}]*font-variant-numeric\s*:\s*tabular-nums\b/s
+  );
+});

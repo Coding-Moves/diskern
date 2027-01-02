@@ -54,3 +54,11 @@ test("only a failed update lingers, with a way to dismiss it", () => {
   );
   assert.match(update, /className="update-dismiss" onClick=\{onDismiss\}/);
 });
+
+test("downloading phase renders transform-based progress bar and byte detail", () => {
+  assert.match(update, /className="update-progress-track"/);
+  assert.match(update, /className="update-progress-fill"/);
+  assert.match(update, /scaleX\(\$\{downloadRatio\}\)/);
+  assert.match(update, /className="update-progress-indeterminate"/);
+  assert.match(update, /humanBytes\(downloaded\)/);
+});

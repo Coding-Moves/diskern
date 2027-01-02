@@ -67,4 +67,21 @@ test("the update dot settles instead of freezing mid-pulse", () => {
     /\.update-dot\s*\{[^}]*animation\s*:\s*none\b/s,
     "reduced motion should leave a steady dot, not a half-faded one"
   );
+  assert.match(
+    block,
+    /\.update-progress-indeterminate\b[^}]*animation\s*:\s*none\b/s,
+    "reduced motion should stop indeterminate update sweeps too"
+  );
+});
+
+test("update download bar scales via transform without shifting layout", () => {
+  assert.match(css, /\.update-progress-track\s*\{[^}]*overflow\s*:\s*hidden\b/s);
+  assert.match(
+    css,
+    /\.update-progress-fill\s*\{[^}]*transform-origin\s*:\s*left\b/s
+  );
+  assert.match(
+    css,
+    /\.update-progress-fill\s*\{[^}]*transition\s*:\s*transform\b/s
+  );
 });

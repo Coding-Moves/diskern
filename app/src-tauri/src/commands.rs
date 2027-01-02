@@ -7,8 +7,19 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{Emitter, State, Window};
+
+/// Maximum provisional rows streamed to the webview during the filesystem walk.
+///
+/// The preview is a read-only proof-of-life view; the authoritative report
+/// replaces it completely when the scan finishes. Capping streamed preview rows
+/// and throttling IPC intervals keeps 1M+ file walks from doing redundant
+/// single-threaded rule classification or flooding the webview with tens of
+/// thousands of JSON preview events.
+const PREVIEW_MAX_FINDINGS: usize = 400;
+const PREVIEW_BATCH_SIZE: usize = 25;
+const PREVIEW_MIN_INTERVAL: Duration = Duration::from_millis(150);
 
 /// Backend-owned scan/report authority.
 ///
@@ -194,11 +205,30 @@ fn phase_for_report_stage(stage: ReportStage) -> ScanPhase {
     }
 }
 
+#[derive(Default)]
+struct DedupProgressState {
+    hashed: AtomicU64,
+    total: AtomicU64,
+}
+
+fn record_dedup_progress(state: &DedupProgressState, dup: diskern_core::dedup::DuplicateProgress) {
+    state.total.store(dup.candidates_total, Ordering::Relaxed);
+    if dup.candidates_hashed == 0 {
+        state.hashed.store(0, Ordering::Relaxed);
+    } else {
+        state
+            .hashed
+            .fetch_max(dup.candidates_hashed, Ordering::Relaxed);
+    }
+}
+
 #[derive(Clone, Serialize)]
 struct ScanProgressPayload {
     files_seen: u64,
     bytes_seen: u64,
     phase: &'static str,
+    dup_hashed: u64,
+    dup_total: u64,
 }
 
 #[derive(Clone, Serialize)]
@@ -232,6 +262,7 @@ impl<'a> ScanRun<'a> {
         generation: u64,
         progress: Arc<scanner::ScanProgress>,
         phase: Arc<Mutex<ScanPhase>>,
+        dedup_progress: Arc<DedupProgressState>,
     ) -> Self {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
@@ -240,6 +271,7 @@ impl<'a> ScanRun<'a> {
         let ticker = {
             let progress = progress.clone();
             let phase = phase.clone();
+            let dedup_progress = dedup_progress.clone();
             let stop = stop.clone();
             let window = window.clone();
             std::thread::spawn(move || {
@@ -251,6 +283,8 @@ impl<'a> ScanRun<'a> {
                         files_seen: progress.files_seen.load(Ordering::Relaxed),
                         bytes_seen: progress.bytes_seen.load(Ordering::Relaxed),
                         phase: phase.label(),
+                        dup_hashed: dedup_progress.hashed.load(Ordering::Relaxed),
+                        dup_total: dedup_progress.total.load(Ordering::Relaxed),
                     };
                     let _ = window.emit("scan-progress", payload);
                     std::thread::sleep(Duration::from_millis(150));
@@ -300,6 +334,7 @@ pub async fn start_scan(
     let authority = state.inner().clone();
     let generation = authority.begin(progress.clone());
     let phase = Arc::new(Mutex::new(ScanPhase::WalkingFiles));
+    let dedup_progress = Arc::new(DedupProgressState::default());
 
     // Everything this scan has to undo, undone on the way out however the
     // way out happens.
@@ -309,10 +344,12 @@ pub async fn start_scan(
         generation,
         progress.clone(),
         phase.clone(),
+        dedup_progress.clone(),
     );
 
     let progress_for_scan = progress.clone();
     let phase_for_scan = phase.clone();
+    let dedup_for_scan = dedup_progress.clone();
     let window_for_preview = window.clone();
     let joined = tauri::async_runtime::spawn_blocking(move || {
         let opts = scanner::ScanOptions {
@@ -328,17 +365,29 @@ pub async fn start_scan(
         let mut preview_batch = Vec::new();
         let mut preview_total_reclaimable = 0;
         let mut preview_files_scanned = 0;
+        let mut preview_streamed = 0usize;
+        let mut last_preview_emit: Option<Instant> = None;
         match scanner::scan_with(&opts, progress_for_scan.clone(), |entry| {
+            if preview_streamed >= PREVIEW_MAX_FINDINGS {
+                return;
+            }
             if let Some(finding) =
                 report::provisional_finding(entry, &rules, &mut counted_identities, now)
             {
                 preview_total_reclaimable += finding.reclaimable;
                 preview_batch.push(finding);
+                preview_streamed += 1;
 
-                // A scan can find many files per second. Emit only the new
-                // rows in modest batches so preview events do not repeatedly
-                // clone and resend the whole scan-so-far.
-                if preview_batch.len() == 25 {
+                // Emit incremental batches on a calm cadence up to PREVIEW_MAX_FINDINGS
+                // so large directory walks neither resend the whole scan-so-far nor
+                // saturate the webview with tens of thousands of IPC events.
+                let interval_elapsed = match last_preview_emit {
+                    None => true,
+                    Some(last) => last.elapsed() >= PREVIEW_MIN_INTERVAL,
+                };
+                if (preview_batch.len() >= PREVIEW_BATCH_SIZE && interval_elapsed)
+                    || preview_streamed == PREVIEW_MAX_FINDINGS
+                {
                     preview_files_scanned = progress_for_scan.files_seen.load(Ordering::Relaxed);
                     let findings = std::mem::take(&mut preview_batch);
                     let _ = window_for_preview.emit(
@@ -349,6 +398,7 @@ pub async fn start_scan(
                             total_reclaimable: preview_total_reclaimable,
                         },
                     );
+                    last_preview_emit = Some(Instant::now());
                 }
             }
         }) {
@@ -356,21 +406,24 @@ pub async fn start_scan(
             // is only the first half, and dedup hashing is where a cancel
             // most needs to land.
             Ok(entries) => {
+                let final_walk_count = preview_files_scanned
+                    .max(progress_for_scan.files_seen.load(Ordering::Relaxed))
+                    .max(entries.len() as u64);
                 let _ = window_for_preview.emit(
                     "scan-preview",
                     ScanPreviewPayload {
                         findings: preview_batch,
-                        files_scanned: preview_files_scanned
-                            .max(progress_for_scan.files_seen.load(Ordering::Relaxed)),
+                        files_scanned: final_walk_count,
                         total_reclaimable: preview_total_reclaimable,
                     },
                 );
-                Ok(report::build_with_progress(
+                Ok(report::build_with_detailed_progress(
                     entries,
                     &rules,
                     &report::ReportOptions::default(),
                     &progress_for_scan.cancelled,
                     |stage| set_scan_phase(&phase_for_scan, phase_for_report_stage(stage)),
+                    |dup| record_dedup_progress(&dedup_for_scan, dup),
                 ))
             }
             // The user asked for this. `None` means "cancelled", which the
@@ -391,6 +444,8 @@ pub async fn start_scan(
             files_seen: progress.files_seen.load(Ordering::Relaxed),
             bytes_seen: progress.bytes_seen.load(Ordering::Relaxed),
             phase: phase.label(),
+            dup_hashed: dedup_progress.hashed.load(Ordering::Relaxed),
+            dup_total: dedup_progress.total.load(Ordering::Relaxed),
         },
     );
 
@@ -425,6 +480,41 @@ pub async fn start_scan(
 #[tauri::command]
 pub fn cancel_scan(state: State<'_, Arc<ScanAuthority>>) -> bool {
     state.cancel()
+}
+
+/// Atomically export the current completed scan report to `destination` as
+/// pretty-printed JSON.
+///
+/// Reads directly from the backend's authoritative completed report lease so
+/// provisional scan previews, cancelled scans, and superseded reports can
+/// never be exported as final reports.
+#[tauri::command]
+pub async fn export_report(
+    state: State<'_, Arc<ScanAuthority>>,
+    destination: PathBuf,
+) -> Result<(), String> {
+    let authority = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        export_from_authoritative(&authority, &destination)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn export_from_authoritative(
+    authority: &ScanAuthority,
+    destination: &std::path::Path,
+) -> Result<(), String> {
+    let lease = authority.lease().ok_or_else(|| {
+        "no current completed scan report; finish a scan before exporting".to_string()
+    })?;
+    if !lease.is_current() {
+        return Err("scan report was superseded; finish the scan before exporting".into());
+    }
+    lease
+        .report
+        .write_json_atomic(destination)
+        .map_err(|e| e.to_string())
 }
 
 /// The mutating commands below all take `quarantine_dir` from the frontend,
@@ -703,5 +793,73 @@ mod tests {
         let result = quarantine_from_authoritative(&authority, &target, &quarantine_dir);
         assert!(result.is_err());
         assert!(target.exists());
+    }
+
+    #[test]
+    fn export_requires_a_completed_current_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("cache.bin");
+        let out = dir.path().join("report.json");
+        std::fs::write(&target, b"cache-bytes").unwrap();
+
+        let authority = ScanAuthority::default();
+        assert!(
+            export_from_authoritative(&authority, &out).is_err(),
+            "cannot export before any scan completes"
+        );
+        assert!(!out.exists());
+
+        let generation = authority.begin(Arc::new(scanner::ScanProgress::default()));
+        assert!(
+            export_from_authoritative(&authority, &out).is_err(),
+            "in-progress/preview scans have no completed lease to export"
+        );
+
+        assert_eq!(
+            authority.publish(generation, report_for(&target, Verdict::Safe)),
+            PublishOutcome::Published
+        );
+        export_from_authoritative(&authority, &out).unwrap();
+
+        let exported: report::Report =
+            serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+        assert_eq!(exported.files_scanned, 1);
+        assert_eq!(exported.total_reclaimable, 11);
+        assert_eq!(exported.findings.len(), 1);
+
+        // Starting a new scan invalidates the previous completed report lease.
+        authority.begin(Arc::new(scanner::ScanProgress::default()));
+        let second_out = dir.path().join("stale.json");
+        assert!(export_from_authoritative(&authority, &second_out).is_err());
+        assert!(!second_out.exists());
+    }
+
+    #[test]
+    fn dedup_progress_never_moves_backwards_under_out_of_order_updates() {
+        let state = DedupProgressState::default();
+        record_dedup_progress(
+            &state,
+            diskern_core::dedup::DuplicateProgress {
+                candidates_hashed: 0,
+                candidates_total: 100,
+            },
+        );
+        record_dedup_progress(
+            &state,
+            diskern_core::dedup::DuplicateProgress {
+                candidates_hashed: 100,
+                candidates_total: 100,
+            },
+        );
+        record_dedup_progress(
+            &state,
+            diskern_core::dedup::DuplicateProgress {
+                candidates_hashed: 96,
+                candidates_total: 100,
+            },
+        );
+
+        assert_eq!(state.total.load(Ordering::Relaxed), 100);
+        assert_eq!(state.hashed.load(Ordering::Relaxed), 100);
     }
 }

@@ -18,7 +18,21 @@ import { humanBytes } from "../format.js";
  * user cancels, the panel doesn't snap away — `cancelling` freezes the
  * motion and dims the panel while the walk finishes the entry it's on.
  */
-export default function ScanningIndicator({ filesSeen, bytesSeen, phase, onCancel, cancelling }) {
+export default function ScanningIndicator({
+  filesSeen,
+  bytesSeen,
+  phase,
+  dupHashed = 0,
+  dupTotal = 0,
+  onCancel,
+  cancelling,
+}) {
+  const showingDupProgress =
+    phase === "Checking duplicate candidates" && dupTotal > 0;
+  const dupRatio = showingDupProgress
+    ? Math.min(1, Math.max(0, dupHashed / dupTotal))
+    : null;
+
   return (
     <div className={`scan-progress${cancelling ? " cancelling" : ""}`}>
       <div className="scan-head">
@@ -35,10 +49,22 @@ export default function ScanningIndicator({ filesSeen, bytesSeen, phase, onCance
             {filesSeen.toLocaleString()} files found
             {bytesSeen > 0 && <> · {humanBytes(bytesSeen)} so far</>}
           </p>
+          {showingDupProgress && (
+            <p className="progress-dup-count">
+              {dupHashed.toLocaleString()} of {dupTotal.toLocaleString()} candidates hashed
+            </p>
+          )}
         </div>
       </div>
       <div className="progress-track">
-        <div className="progress-fill-indeterminate" />
+        {dupRatio !== null ? (
+          <div
+            className="progress-fill-determinate"
+            style={{ transform: `scaleX(${dupRatio})` }}
+          />
+        ) : (
+          <div className="progress-fill-indeterminate" />
+        )}
       </div>
       {/* The walk checks the cancel flag per entry, so stopping is quick but
           not instant — say "Stopping…" rather than pretending it's done. */}

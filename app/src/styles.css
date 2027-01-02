@@ -45,6 +45,63 @@ button { padding: 0.6rem 1.4rem; font-size: 1rem; cursor: pointer; }
 .summary { line-height: 1.5; }
 .scanned-folder { font-family: ui-monospace, monospace; font-size: 0.85rem; opacity: 0.7; }
 
+/* Report action toolbar & instant findings filter */
+.report-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+  margin-bottom: 0.5rem;
+}
+.secondary-btn {
+  background: none;
+  border: 1px solid rgba(128, 128, 128, 0.45);
+  border-radius: 6px;
+}
+.secondary-btn:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+  margin: 0.85rem 0 0.35rem;
+}
+.filter-input {
+  flex: 1 1 240px;
+  padding: 0.48rem 0.75rem;
+  font-size: 0.9rem;
+  font-family: inherit;
+  color: inherit;
+  background: rgba(128, 128, 128, 0.06);
+  border: 1px solid rgba(128, 128, 128, 0.32);
+  border-radius: 6px;
+}
+.filter-meta {
+  font-size: 0.82rem;
+  opacity: 0.75;
+  font-variant-numeric: tabular-nums;
+}
+.filter-clear-btn {
+  padding: 0.35rem 0.75rem;
+  font-size: 0.82rem;
+  background: none;
+  border: 1px solid rgba(128, 128, 128, 0.4);
+  border-radius: 5px;
+}
+.clean-scan-note,
+.filter-empty-note {
+  margin: 1rem 0;
+  padding: 0.85rem 1rem;
+  font-size: 0.9rem;
+  opacity: 0.82;
+  background: rgba(128, 128, 128, 0.06);
+  border: 1px solid rgba(128, 128, 128, 0.22);
+  border-radius: 8px;
+}
+
 /* Top categories compact summary */
 .top-categories-summary {
   margin: 1rem 0 0.5rem;
@@ -319,6 +376,20 @@ button { padding: 0.6rem 1.4rem; font-size: 1rem; cursor: pointer; }
   background: linear-gradient(90deg, transparent, #3498db, transparent);
   animation: indeterminate 1.4s ease-in-out infinite;
 }
+.progress-fill-determinate {
+  height: 100%;
+  width: 100%;
+  border-radius: 999px;
+  background: #3498db;
+  transform-origin: left center;
+  transition: transform 140ms ease-out;
+}
+.progress-dup-count {
+  margin: 0.2rem 0 0;
+  font-size: 0.82rem;
+  opacity: 0.8;
+  font-variant-numeric: tabular-nums;
+}
 /* transform, not left: the sweep stays on the compositor and can never
    nudge layout. The fill is 40% of the track, so -100% of its own width
    hides it off the left edge and 250% clears the right. */
@@ -458,9 +529,40 @@ button { padding: 0.6rem 1.4rem; font-size: 1rem; cursor: pointer; }
   50% { opacity: 1; transform: scale(1.25); }
 }
 .update-failed .update-dot { background: #c0392b; }
-.update-copy { min-width: 0; }
+.update-copy { min-width: 0; flex: 1; }
 .update-title { margin: 0; font-size: 0.84rem; font-weight: 600; }
-.update-detail { margin: 0.15rem 0 0; font-size: 0.78rem; opacity: 0.75; }
+.update-detail {
+  margin: 0.15rem 0 0;
+  font-size: 0.78rem;
+  opacity: 0.75;
+  font-variant-numeric: tabular-nums;
+}
+.update-progress-track {
+  height: 4px;
+  margin-top: 0.45rem;
+  border-radius: 999px;
+  background: rgba(128, 128, 128, 0.2);
+  overflow: hidden;
+  position: relative;
+}
+.update-progress-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: 999px;
+  background: #3498db;
+  transform-origin: left center;
+  transition: transform 140ms ease-out;
+}
+.update-progress-indeterminate {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 40%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, #3498db, transparent);
+  animation: indeterminate 1.4s ease-in-out infinite;
+}
 /* Only a failed update needs dismissing; every other phase clears itself. */
 .update-dismiss {
   flex: none;
@@ -492,6 +594,11 @@ button { padding: 0.6rem 1.4rem; font-size: 1rem; cursor: pointer; }
   }
 
   .progress-fill-indeterminate {
+    animation: none;
+    left: 30%;
+  }
+
+  .update-progress-indeterminate {
     animation: none;
     left: 30%;
   }

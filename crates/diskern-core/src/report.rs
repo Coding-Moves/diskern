@@ -4,8 +4,9 @@
 use crate::{
     dedup, graph, risk, rules::RulesDb, Category, FileEntry, FileIdentity, Finding, Verdict,
 };
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +45,83 @@ pub struct Report {
     pub files_scanned: u64,
 }
 
+impl Report {
+    /// Atomically serialize and publish this completed report to `path` as
+    /// pretty-printed JSON.
+    ///
+    /// Stages into a private sibling temporary file on the same filesystem,
+    /// preserves existing regular-file permissions on replacement, refuses
+    /// symlinks, directories, read-only destinations, and special files, and
+    /// `sync_all`s before atomic rename so a failed export never truncates an
+    /// earlier report or leaves half-written files behind.
+    pub fn write_json_atomic(&self, path: &std::path::Path) -> crate::Result<()> {
+        let rendered = serde_json::to_string_pretty(self)
+            .map_err(|e| crate::GenomeError::Rules(format!("could not serialize report: {e}")))?;
+        write_json_str_atomic(path, &rendered).map_err(|source| crate::GenomeError::Io {
+            path: path.to_path_buf(),
+            source,
+        })
+    }
+}
+
+/// Atomically write an already-rendered JSON report string (plus trailing
+/// newline) to `path` without truncating or following symlinks.
+pub fn write_json_str_atomic(path: &std::path::Path, rendered: &str) -> std::io::Result<()> {
+    write_atomically(path, |file| {
+        use std::io::Write;
+        file.write_all(rendered.as_bytes())?;
+        file.write_all(b"\n")
+    })
+}
+
+/// Atomically stage and replace `path` via a sibling temporary file in the
+/// same directory.
+#[doc(hidden)]
+pub fn write_atomically(
+    path: &std::path::Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::fs::{self, File};
+    use std::io;
+    use std::path::Path;
+
+    let permissions = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => {
+            let permissions = metadata.permissions();
+            if permissions.readonly() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "destination report is read-only",
+                ));
+            }
+            File::options().write(true).open(path)?;
+            Some(permissions)
+        }
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "destination must be a regular file; use a file path instead of a symbolic link, directory, or special file",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
+    write(temporary.as_file_mut())?;
+    if let Some(permissions) = permissions {
+        temporary.as_file().set_permissions(permissions)?;
+    }
+    temporary.as_file().sync_all()?;
+
+    temporary.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
 pub fn build(entries: Vec<FileEntry>, rules: &RulesDb) -> Report {
     static NEVER: AtomicBool = AtomicBool::new(false);
     build_cancellable(entries, rules, &NEVER)
@@ -80,19 +158,44 @@ pub fn build_with(
 /// needs an explicit "not actionable yet" contract rather than pretending the
 /// final report exists before these stages finish.
 pub fn build_with_progress<F>(
+    entries: Vec<FileEntry>,
+    rules: &RulesDb,
+    opts: &ReportOptions,
+    cancelled: &AtomicBool,
+    progress: F,
+) -> Option<Report>
+where
+    F: FnMut(ReportStage),
+{
+    build_with_detailed_progress(entries, rules, opts, cancelled, progress, |_| {})
+}
+
+/// [`build_with_progress`] plus live duplicate-hashing candidate counters.
+pub fn build_with_detailed_progress<F, D>(
     mut entries: Vec<FileEntry>,
     rules: &RulesDb,
     opts: &ReportOptions,
     cancelled: &AtomicBool,
     mut progress: F,
+    dedup_progress: D,
 ) -> Option<Report>
 where
     F: FnMut(ReportStage),
+    D: Fn(dedup::DuplicateProgress) + Sync,
 {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
+
+    // Parallel directory walks return entries in non-deterministic thread-race
+    // order. Sorting once by path makes hard-link byte attribution, duplicate
+    // sets, and equal-size finding ties 100% reproducible across runs while
+    // also grouping sibling files together in memory for directory memoization.
+    entries.par_sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    if cancelled.load(Ordering::Relaxed) {
+        return None;
+    }
 
     // The graph stage. Project roots and the dependency stores they point
     // at, worked out from the same entries the rest of the pipeline sees,
@@ -106,35 +209,72 @@ where
     // and drop the rest, and dropping a driver store copy is not on offer
     // — and hashing it is time spent producing a number nobody can use.
     //
-    // Classification is cheap per entry, but a home directory is millions
-    // of them, so it happens once and the answer is kept.
+    // Classification is independent per entry, so running it across rayon's
+    // worker pool turns millions of glob + ancestor lookups into sub-second
+    // parallel work. Parent-directory reference counts are also memoized per
+    // unique directory first when the impact graph is non-empty.
     progress(ReportStage::ClassifyingEntries);
-    let mut verdicts: Vec<Classified> = Vec::with_capacity(entries.len());
-    for entry in &entries {
-        if cancelled.load(Ordering::Relaxed) {
-            return None;
+    let mut dir_refs: HashMap<&std::path::Path, usize> = HashMap::new();
+    if !impact.is_empty() {
+        for entry in &entries {
+            if cancelled.load(Ordering::Relaxed) {
+                return None;
+            }
+            if let Some(parent) = entry.path.parent() {
+                dir_refs
+                    .entry(parent)
+                    .or_insert_with(|| impact.referencing_projects(parent));
+            }
         }
-        let (category, base, rule) = rules.classify(&entry.path);
-        // Evidence can only make a verdict more cautious, never less.
-        let referenced_by = impact.referencing_projects(&entry.path);
-        let verdict = risk::downgrade(base, referenced_by);
-        verdicts.push(Classified {
-            category,
-            verdict,
-            rule,
-            referenced_by,
-        });
     }
 
+    let verdicts: Vec<Option<Classified>> = entries
+        .par_iter()
+        .map(|entry| {
+            if cancelled.load(Ordering::Relaxed) {
+                return None;
+            }
+            let (category, base, rule) = rules.classify(&entry.path);
+            let referenced_by = if impact.is_empty() {
+                0
+            } else {
+                entry
+                    .path
+                    .parent()
+                    .and_then(|parent| dir_refs.get(parent).copied())
+                    .unwrap_or_else(|| impact.referencing_projects(&entry.path))
+            };
+            let verdict = risk::downgrade(base, referenced_by);
+            Some(Classified {
+                category,
+                verdict,
+                rule,
+                referenced_by,
+            })
+        })
+        .collect();
+    if cancelled.load(Ordering::Relaxed) {
+        return None;
+    }
+    let verdicts: Vec<Classified> = verdicts.into_iter().collect::<Option<Vec<_>>>()?;
+
     progress(ReportStage::FindingDuplicates);
-    let duplicate_sets = dedup::find_duplicates_filtered(
+    let duplicate_sets = dedup::find_duplicates_filtered_with_progress(
         &mut entries,
         |i, e| e.size >= opts.dedup_min_size && is_actionable(verdicts[i].verdict),
         cancelled,
+        dedup_progress,
     )?;
     let files_scanned = entries.len() as u64;
 
     progress(ReportStage::PreparingFindings);
+    let mut identities_by_path: HashMap<std::path::PathBuf, FileIdentity> = HashMap::new();
+    for entry in &entries {
+        if let Some(id) = entry.identity {
+            identities_by_path.insert(entry.path.clone(), id);
+        }
+    }
+
     let mut findings = Vec::new();
     let mut counted_identities = HashSet::new();
     for (entry, class) in entries.into_iter().zip(verdicts) {
@@ -173,9 +313,13 @@ where
         });
     }
 
-    let total_reclaimable = total_reclaimable(&findings, &duplicate_sets);
+    let total_reclaimable = total_reclaimable(&findings, &duplicate_sets, &identities_by_path);
 
-    findings.sort_by_key(|f| std::cmp::Reverse(f.reclaimable));
+    findings.sort_by(|a, b| {
+        b.reclaimable
+            .cmp(&a.reclaimable)
+            .then_with(|| a.entry.path.cmp(&b.entry.path))
+    });
 
     Some(Report {
         findings,
@@ -276,11 +420,20 @@ struct Classified<'a> {
 ///
 /// So findings are counted in full, and a duplicate set adds only the
 /// redundant copies nobody has counted yet.
-fn total_reclaimable(findings: &[Finding], duplicate_sets: &[dedup::DuplicateSet]) -> u64 {
-    let counted: HashSet<&std::path::Path> = findings
+fn total_reclaimable(
+    findings: &[Finding],
+    duplicate_sets: &[dedup::DuplicateSet],
+    identities_by_path: &HashMap<std::path::PathBuf, FileIdentity>,
+) -> u64 {
+    let counted_paths: HashSet<&std::path::Path> = findings
         .iter()
         .filter(|f| f.reclaimable > 0)
         .map(|f| f.entry.path.as_path())
+        .collect();
+    let counted_identities: HashSet<FileIdentity> = findings
+        .iter()
+        .filter(|f| f.reclaimable > 0)
+        .filter_map(|f| f.entry.identity)
         .collect();
 
     let from_findings: u64 = findings.iter().map(|f| f.reclaimable).sum();
@@ -292,7 +445,12 @@ fn total_reclaimable(findings: &[Finding], duplicate_sets: &[dedup::DuplicateSet
             let already = set
                 .paths
                 .iter()
-                .filter(|p| counted.contains(p.as_path()))
+                .filter(|p| {
+                    counted_paths.contains(p.as_path())
+                        || identities_by_path
+                            .get(p.as_path())
+                            .is_some_and(|id| counted_identities.contains(id))
+                })
                 .count();
             set.size * redundant.saturating_sub(already) as u64
         })
@@ -751,5 +909,70 @@ mod tests {
         // 9 bytes on top, promising space the app refuses to free.
         assert_eq!(report.duplicate_sets.len(), 1);
         assert_eq!(report.total_reclaimable, 2);
+    }
+
+    #[test]
+    fn write_json_atomic_round_trips_completed_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("dk-scratch");
+        std::fs::create_dir(&tmp).unwrap();
+        std::fs::write(tmp.join("cache.bin"), b"abcd").unwrap();
+
+        let never = AtomicBool::new(false);
+        let report = build_with(
+            scan_dir(dir.path()),
+            &temp_rules(),
+            &ReportOptions::default(),
+            &never,
+        )
+        .unwrap();
+
+        let out = dir.path().join("exported-report.json");
+        report.write_json_atomic(&out).unwrap();
+
+        let raw = std::fs::read_to_string(&out).unwrap();
+        assert!(raw.ends_with('\n'));
+        let parsed: Report = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.files_scanned, report.files_scanned);
+        assert_eq!(parsed.total_reclaimable, report.total_reclaimable);
+        assert_eq!(parsed.findings.len(), report.findings.len());
+    }
+
+    #[test]
+    fn hard_link_between_finding_and_unclassified_file_shared_with_copy_counts_once() {
+        let dir = tempfile::tempdir().unwrap();
+        // `a_docs` sorts lexicographically BEFORE `z/dk-scratch`, so dedup picks
+        // `a_docs/a_link.iso` (unclassified) as the hard-link representative while
+        // `findings` counts `z/dk-scratch/z_finding.iso`. They share one inode,
+        // so acting on the finding AND deduplicating `z_copy.iso` can still only
+        // free ONE 4-byte block (the finding leaves `a_docs/a_link.iso` pinning
+        // the first inode, or vice versa — there are only 8 bytes on disk total,
+        // and one 4-byte copy must remain).
+        let docs = dir.path().join("a_docs");
+        let tmp = dir.path().join("z").join("dk-scratch");
+        std::fs::create_dir(&docs).unwrap();
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let unclassified_link = docs.join("a_link.iso");
+        let finding_link = tmp.join("z_finding.iso");
+        let real_copy = docs.join("z_copy.iso");
+        std::fs::write(&unclassified_link, b"same").unwrap();
+        std::fs::hard_link(&unclassified_link, &finding_link).unwrap();
+        std::fs::write(&real_copy, b"same").unwrap();
+
+        let never = AtomicBool::new(false);
+        let report = build_with(
+            scan_dir(dir.path()),
+            &temp_rules(),
+            &ReportOptions::default(),
+            &never,
+        )
+        .unwrap();
+
+        assert_eq!(report.findings.len(), 1);
+        assert_eq!(report.duplicate_sets.len(), 1);
+        // Two real 4-byte copies exist on disk (8 bytes total); keeping one copy
+        // leaves at most 4 bytes reclaimable, never 8.
+        assert_eq!(report.total_reclaimable, 4);
     }
 }

@@ -178,9 +178,12 @@ where
     let current_root = root.to_path_buf();
     let roots = Arc::clone(roots);
 
-    let walker = jwalk::WalkDir::new(root)
+    type WalkClientState = ((), Option<(std::fs::Metadata, Option<FileIdentity>)>);
+
+    let walker = jwalk::WalkDirGeneric::<WalkClientState>::new(root)
         .follow_links(opts.follow_symlinks)
         .skip_hidden(false)
+        .sort(false)
         .process_read_dir(move |_depth, _path, _state, children| {
             children.retain(|entry| {
                 entry
@@ -192,13 +195,21 @@ where
                     })
                     .unwrap_or(true)
             });
+            for entry in children.iter_mut().flatten() {
+                if entry.file_type().is_file() {
+                    if let Ok(meta) = entry.metadata() {
+                        let identity = file_identity(&entry.path(), &meta);
+                        entry.client_state = Some((meta, identity));
+                    }
+                }
+            }
         });
 
     for entry in walker {
         if progress.cancelled.load(Ordering::Relaxed) {
             return Err(crate::GenomeError::Cancelled);
         }
-        let entry = match entry {
+        let mut entry = match entry {
             Ok(entry) => entry,
             Err(err) if err.depth() == 0 => return Err(root_walk_error(root, err)),
             Err(_) => continue, // descendant permission errors: skip, don't die
@@ -209,15 +220,21 @@ where
         if !entry.file_type().is_file() {
             continue;
         }
-        let meta = match entry.metadata() {
-            Ok(meta) => meta,
-            Err(err) if entry.depth() == 0 => {
-                return Err(crate::GenomeError::Io {
-                    path: entry.path(),
-                    source: err.into(),
-                });
-            }
-            Err(_) => continue,
+        let (meta, identity) = match entry.client_state.take() {
+            Some((meta, identity)) => (meta, identity),
+            None => match entry.metadata() {
+                Ok(meta) => {
+                    let identity = file_identity(&entry.path(), &meta);
+                    (meta, identity)
+                }
+                Err(err) if entry.depth() == 0 => {
+                    return Err(crate::GenomeError::Io {
+                        path: entry.path(),
+                        source: err.into(),
+                    });
+                }
+                Err(_) => continue,
+            },
         };
         let size = meta.len();
 
@@ -230,7 +247,7 @@ where
             modified: meta.modified().ok().and_then(to_epoch),
             accessed: meta.accessed().ok().and_then(to_epoch),
             is_symlink: entry.path_is_symlink(),
-            identity: file_identity(&entry.path(), &meta),
+            identity,
             hash: None,
         };
         on_entry(&entry);
@@ -279,7 +296,10 @@ fn file_identity(_path: &Path, _meta: &std::fs::Metadata) -> Option<FileIdentity
     None
 }
 
-fn root_read_error(root: &Path, entry: &jwalk::DirEntry<((), ())>) -> Option<crate::GenomeError> {
+fn root_read_error<C: jwalk::ClientState>(
+    root: &Path,
+    entry: &jwalk::DirEntry<C>,
+) -> Option<crate::GenomeError> {
     if entry.depth() != 0 {
         return None;
     }

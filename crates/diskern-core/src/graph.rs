@@ -38,19 +38,6 @@ const PROJECTS: &[(&str, ProjectKind, &[&str])] = &[
     ("pubspec.yaml", ProjectKind::Dart, &[".dart_tool", "build"]),
 ];
 
-/// Directory names or relative paths that are dependency stores wherever they appear.
-const STORE_NAMES: &[&str] = &[
-    "target",
-    "node_modules",
-    ".venv",
-    "venv",
-    "vendor",
-    "vendor/bundle",
-    "build",
-    ".gradle",
-    ".dart_tool",
-];
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Node {
     File(PathBuf),
@@ -129,18 +116,35 @@ impl ImpactGraph {
         // reference count feeds straight into one.
         let mut roots: BTreeMap<PathBuf, BTreeSet<ProjectKind>> = BTreeMap::new();
         let mut stores: HashSet<PathBuf> = HashSet::new();
+        // Memoize parent-directory store membership across entries: in a
+        // `node_modules` or `target` tree, hundreds of files share the same
+        // directory, so walking ancestors once per unique directory avoids
+        // millions of redundant `Path::ends_with` checks and allocations.
+        let mut dir_has_store: HashMap<PathBuf, bool> = HashMap::new();
 
         for entry in entries {
             if cancelled.load(Ordering::Relaxed) {
                 return None;
             }
-            let entry_stores = enclosing_stores(&entry.path);
-            stores.extend(entry_stores.iter().cloned());
+            let in_store = match entry.path.parent() {
+                Some(parent) => {
+                    if let Some(&cached) = dir_has_store.get(parent) {
+                        cached
+                    } else {
+                        let entry_stores = enclosing_stores(&entry.path);
+                        let has = !entry_stores.is_empty();
+                        stores.extend(entry_stores);
+                        dir_has_store.insert(parent.to_path_buf(), has);
+                        has
+                    }
+                }
+                None => false,
+            };
 
             // A marker inside a dependency store marks nothing: every npm
             // package ships a package.json, and there are tens of
             // thousands of them under one node_modules.
-            if !entry_stores.is_empty() {
+            if in_store {
                 continue;
             }
             let Some(kind) = marker_kind(&entry.path) else {
@@ -182,6 +186,10 @@ impl ImpactGraph {
         Some(graph)
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.index.is_empty()
+    }
+
     pub fn node(&mut self, node: Node) -> NodeIndex {
         let key = match &node {
             Node::File(p) | Node::DependencyStore(p) => p.clone(),
@@ -204,6 +212,9 @@ impl ImpactGraph {
     /// `proj/node_modules/react/index.js`, but three projects may well
     /// point at the `proj/node_modules` it sits in.
     pub fn referencing_projects(&self, path: &std::path::Path) -> usize {
+        if self.index.is_empty() {
+            return 0;
+        }
         let mut projects = HashSet::new();
         for ancestor in path.ancestors() {
             let Some(&ix) = self.index.get(ancestor) else {
@@ -213,7 +224,7 @@ impl ImpactGraph {
                 self.graph
                     .neighbors_directed(ix, petgraph::Direction::Incoming)
                     .filter_map(|n| match &self.graph[n] {
-                        Node::ProjectRoot { path, .. } => Some(path.clone()),
+                        Node::ProjectRoot { path, .. } => Some(path.as_path()),
                         _ => None,
                     }),
             );
@@ -240,14 +251,18 @@ fn enclosing_stores(path: &Path) -> Vec<PathBuf> {
 }
 
 fn matching_store_len(path: &Path) -> Option<usize> {
-    STORE_NAMES
-        .iter()
-        .filter_map(|store| {
-            let store_path = Path::new(store);
-            path.ends_with(store_path)
-                .then(|| store_path.components().count())
-        })
-        .max()
+    let leaf = path.file_name()?.to_str()?;
+    match leaf {
+        "target" | "node_modules" | ".venv" | "venv" | "vendor" | "build" | ".gradle"
+        | ".dart_tool" => Some(1),
+        "bundle" => path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .filter(|&parent| parent == "vendor")
+            .map(|_| 2),
+        _ => None,
+    }
 }
 
 /// Which kind of project a file marks, if it marks one.

@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLatestRelease } from '../hooks/useLatestRelease.js'
 import {
   RELEASES_PAGE,
@@ -7,7 +7,10 @@ import {
   formatBytes,
   formatDate,
 } from '../lib/releases.js'
-import { WindowsIcon, LinuxIcon, DownloadIcon } from './icons.jsx'
+import { WindowsIcon, LinuxIcon, DownloadIcon, CheckIcon } from './icons.jsx'
+
+const FIRST_RUN_GUIDE =
+  'https://github.com/Coding-Moves/diskern/blob/main/docs/FIRST-RUN.md'
 
 const OS_ICONS = {
   windows: WindowsIcon,
@@ -42,6 +45,10 @@ function LoadingState() {
     <div className="downloads-skeleton">
       <div className="spinner" role="status" aria-label="Loading latest release" />
       <span>Fetching the latest release…</span>
+      <div className="downloads-skeleton-grid" aria-hidden="true">
+        <div className="downloads-skeleton-pill" />
+        <div className="downloads-skeleton-pill" />
+      </div>
     </div>
   )
 }
@@ -50,7 +57,7 @@ function FallbackState({ error }) {
   return (
     <div className="downloads-fallback">
       <p>
-        Couldn't load the latest release automatically — GitHub's API limits
+        Couldn&apos;t load the latest release automatically — GitHub&apos;s API limits
         anonymous requests, or your connection blipped.
       </p>
       {error && <p className="downloads-fallback-detail">({error})</p>}
@@ -70,6 +77,36 @@ function ReleaseState({ release, visitorOS }) {
   const notes = (release.body || '').trim()
   const truncatedNotes =
     notes.length > 420 ? `${notes.slice(0, 420).trimEnd()}…` : notes
+  const [activeDownload, setActiveDownload] = useState(null)
+  const timerRef = useRef(null)
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current)
+    }
+  }, [])
+
+  function handleDownloadClick(event, download) {
+    if (
+      event?.defaultPrevented ||
+      (event?.button != null && event.button !== 0)
+    ) {
+      return
+    }
+    if (timerRef.current) clearTimeout(timerRef.current)
+    setActiveDownload({
+      id: download.id,
+      label: download.label,
+      phase: 'starting',
+    })
+    timerRef.current = setTimeout(() => {
+      setActiveDownload({
+        id: download.id,
+        label: download.label,
+        phase: 'started',
+      })
+    }, 850)
+  }
 
   return (
     <>
@@ -95,30 +132,74 @@ function ReleaseState({ release, visitorOS }) {
           {downloads.map((d) => {
             const Icon = OS_ICONS[d.os] ?? DownloadIcon
             const recommended = d.os === visitorOS
+            const isSelected = activeDownload?.id === d.id
+            const isStarting = isSelected && activeDownload.phase === 'starting'
+            const isStarted = isSelected && activeDownload.phase === 'started'
+            const defaultSub = `${d.sublabel}${d.size ? ` · ${formatBytes(d.size)}` : ''}`
+            const subText = isStarting
+              ? 'Starting download…'
+              : isStarted
+                ? 'Download started · check your browser'
+                : defaultSub
+
             return (
               <a
                 key={d.id}
                 href={d.url}
-                className={`download-button${recommended ? ' is-recommended' : ''}`}
+                onClick={(event) => handleDownloadClick(event, d)}
+                className={`download-button${recommended ? ' is-recommended' : ''}${isStarting ? ' is-starting' : ''}${isStarted ? ' is-started' : ''}`}
               >
                 <Icon className="os-icon" />
                 <span className="download-label">
                   {d.label}
-                  <span className="download-sub">
-                    {d.sublabel}
-                    {d.size ? ` · ${formatBytes(d.size)}` : ''}
+                  <span className="download-sub">{subText}</span>
+                </span>
+                <span className="download-trailing">
+                  {recommended && <span className="recommended-badge">You</span>}
+                  <span className="download-action-icon" aria-hidden="true">
+                    {isStarted ? <CheckIcon /> : <DownloadIcon />}
                   </span>
                 </span>
-                {recommended && <span className="recommended-badge">You</span>}
+                <span className="download-progress-bar" aria-hidden="true" />
               </a>
             )
           })}
         </div>
       )}
 
+      <p
+        className="sr-only download-live-region"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+      >
+        {activeDownload
+          ? activeDownload.phase === 'starting'
+            ? `Starting download for ${activeDownload.label} (${version})…`
+            : `Download started for ${activeDownload.label} (${version}).`
+          : ''}
+      </p>
+
+      {activeDownload && (
+        <div className="download-started-banner">
+          <p>
+            <strong>{activeDownload.label}</strong> ({version}) is on its way.
+            Before your first scan, check the{' '}
+            <a href={FIRST_RUN_GUIDE} target="_blank" rel="noopener noreferrer">
+              safe first-run guide
+            </a>{' '}
+            or inspect checksums and assets on the{' '}
+            <a href={release.html_url} target="_blank" rel="noopener noreferrer">
+              GitHub release page
+            </a>
+            .
+          </p>
+        </div>
+      )}
+
       {visitorOS === 'mac' && (
         <p className="downloads-notes-link" style={{ marginTop: 20 }}>
-          A native macOS build isn't available yet — it's on the roadmap.
+          A native macOS build isn&apos;t available yet — it&apos;s on the roadmap.
         </p>
       )}
 

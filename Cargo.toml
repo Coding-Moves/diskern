@@ -22,7 +22,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # Scanning & hashing
-blake3 = { version = "1", features = ["rayon", "mmap"] }
+blake3 = { version = "1", features = ["rayon"] }
 jwalk = "0.9"
 rayon = "1"
 

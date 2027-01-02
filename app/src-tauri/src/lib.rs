@@ -26,6 +26,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::start_scan,
             commands::cancel_scan,
+            commands::export_report,
             commands::quarantine_finding,
             commands::list_quarantine,
             commands::restore_quarantined,

@@ -6,10 +6,15 @@ import React, {
   useSyncExternalStore,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
 import { appLocalDataDir, join } from "@tauri-apps/api/path";
 import { visibleDuplicateSets } from "./duplicates.js";
+import {
+  filterDuplicateSets,
+  filterFindings,
+  normalizeFilterQuery,
+} from "./filter.js";
 import {
   runAppOperation,
   getUpdateStatus,
@@ -48,6 +53,26 @@ const ACTIONABLE_VERDICTS = new Set(["safe", "review"]);
 const FINDINGS_CAP = 100;
 const DUP_SETS_CAP = 100;
 const DUP_PATHS_CAP = 25;
+
+function formatFilterSummary(
+  matchedFindings,
+  totalFindings,
+  matchedDupSets,
+  totalDupSets
+) {
+  const parts = [];
+  if (totalFindings > 0 || totalDupSets === 0) {
+    parts.push(
+      `${matchedFindings.toLocaleString()} of ${totalFindings.toLocaleString()} finding${totalFindings === 1 ? "" : "s"}`
+    );
+  }
+  if (totalDupSets > 0) {
+    parts.push(
+      `${matchedDupSets.toLocaleString()} of ${totalDupSets.toLocaleString()} duplicate set${totalDupSets === 1 ? "" : "s"}`
+    );
+  }
+  return parts.join(" · ");
+}
 
 function groupFindings(findings) {
   const groups = { safe: [], review: [], risky: [], protected: [] };
@@ -165,15 +190,36 @@ function FindingRow({ f, quarantineDir, onQuarantined, actionsDisabled = false }
   );
 }
 
-function CategorySection({ title, items, defaultOpen, quarantineDir, onQuarantined, actionsDisabled = false }) {
+function CategorySection({
+  title,
+  items,
+  defaultOpen,
+  quarantineDir,
+  onQuarantined,
+  actionsDisabled = false,
+  filterActive = false,
+}) {
   const [isOpen, setIsOpen] = useState(defaultOpen);
+  const [filterOpen, setFilterOpen] = useState(true);
+  useEffect(() => {
+    if (filterActive) setFilterOpen(true);
+  }, [filterActive]);
+
   if (items.length === 0) return null;
+  const effectiveOpen = filterActive ? filterOpen : isOpen;
+  const toggleOpen = () => {
+    if (filterActive) {
+      setFilterOpen((open) => !open);
+    } else {
+      setIsOpen((open) => !open);
+    }
+  };
   const total = items.reduce((s, f) => s + f.reclaimable, 0);
 
   return (
     <section className="verdict-group">
-      <button className="group-header" onClick={() => setIsOpen(!isOpen)}>
-        <span className={`chevron${isOpen ? " open" : ""}`}>▸</span>
+      <button className="group-header" onClick={toggleOpen}>
+        <span className={`chevron${effectiveOpen ? " open" : ""}`}>▸</span>
         {title}
         <span className="group-meta">
           {items.length} item{items.length === 1 ? "" : "s"} · {humanBytes(total)}
@@ -181,7 +227,7 @@ function CategorySection({ title, items, defaultOpen, quarantineDir, onQuarantin
       </button>
       {/* The body stays mounted when closed so CSS can animate the
           collapse; visibility:hidden keeps it out of the tab order. */}
-      <div className={`group-body${isOpen ? " open" : ""}`}>
+      <div className={`group-body${effectiveOpen ? " open" : ""}`}>
         <div className="group-body-inner">
           {byCategory(items).map(([cat, catItems]) => (
             <div key={cat} className="category-block">
@@ -242,21 +288,34 @@ function TopCategoriesSummary({ items, cap = 5 }) {
   );
 }
 
-function DuplicatesSection({ sets }) {
+function DuplicatesSection({ sets, filterActive = false }) {
   const [isOpen, setIsOpen] = useState(true);
+  const [filterOpen, setFilterOpen] = useState(true);
+  useEffect(() => {
+    if (filterActive) setFilterOpen(true);
+  }, [filterActive]);
+
   if (sets.length === 0) return null;
+  const effectiveOpen = filterActive ? filterOpen : isOpen;
+  const toggleOpen = () => {
+    if (filterActive) {
+      setFilterOpen((open) => !open);
+    } else {
+      setIsOpen((open) => !open);
+    }
+  };
   const total = sets.reduce((s, d) => s + d.wasted, 0);
 
   return (
     <section className="verdict-group duplicates">
-      <button className="group-header" onClick={() => setIsOpen(!isOpen)}>
-        <span className={`chevron${isOpen ? " open" : ""}`}>▸</span>
+      <button className="group-header" onClick={toggleOpen}>
+        <span className={`chevron${effectiveOpen ? " open" : ""}`}>▸</span>
         Duplicate files
         <span className="group-meta">
           {sets.length} set{sets.length === 1 ? "" : "s"} · {humanBytes(total)} wasted
         </span>
       </button>
-      <div className={`group-body${isOpen ? " open" : ""}`}>
+      <div className={`group-body${effectiveOpen ? " open" : ""}`}>
         <div className="group-body-inner">
           <CappedList
             tag="div"
@@ -290,14 +349,18 @@ export default function App() {
   const [scannedFolder, setScannedFolder] = useState(null);
   const [scanning, setScanning] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [filterQuery, setFilterQuery] = useState("");
   const [error, setError] = useState(null);
-  // Set when a scan ends because the user stopped it. Not an error — it
-  // renders as a plain note, and any previous report stays on screen.
+  // Set when a scan ends because the user stopped it or exported a report.
+  // Not an error — it renders as a plain note, and any current report stays on screen.
   const [notice, setNotice] = useState(null);
   const [liveProgress, setLiveProgress] = useState({
     files_seen: 0,
     bytes_seen: 0,
     phase: "Walking files",
+    dup_hashed: 0,
+    dup_total: 0,
   });
   // Paths already quarantined this session, and the bytes they accounted for.
   // Rows in this set are filtered out of the view; reclaimed is subtracted
@@ -316,6 +379,7 @@ export default function App() {
   );
   const progressUnlistenRef = useRef(null);
   const previewUnlistenRef = useRef(null);
+  const scanInFlightRef = useRef(false);
 
   // Resolve a sensible, always-writable quarantine location once on mount:
   // <app local data dir>/Quarantine (e.g. %LOCALAPPDATA%\com.diskern.app\
@@ -335,6 +399,8 @@ export default function App() {
 
   const displayedReport = report ?? previewReport;
   const showingPreview = Boolean(previewReport && !report);
+  const canExportReport = Boolean(report && !scanning);
+  const normalizedFilter = normalizeFilterQuery(filterQuery);
 
   const visibleFindings = useMemo(() => {
     if (!displayedReport) return [];
@@ -342,9 +408,14 @@ export default function App() {
     return displayedReport.findings.filter((f) => !quarantinedPaths.has(f.entry.path));
   }, [displayedReport, quarantinedPaths]);
 
+  const filteredFindings = useMemo(
+    () => filterFindings(visibleFindings, filterQuery, CATEGORY_LABEL),
+    [visibleFindings, filterQuery]
+  );
+
   const groups = useMemo(
-    () => (displayedReport ? groupFindings(visibleFindings) : null),
-    [displayedReport, visibleFindings]
+    () => (displayedReport ? groupFindings(filteredFindings) : null),
+    [displayedReport, filteredFindings]
   );
 
   const duplicateSets = useMemo(
@@ -353,6 +424,11 @@ export default function App() {
         ? visibleDuplicateSets(displayedReport.duplicate_sets, quarantinedPaths)
         : [],
     [displayedReport, quarantinedPaths]
+  );
+
+  const filteredDuplicateSets = useMemo(
+    () => filterDuplicateSets(duplicateSets, filterQuery),
+    [duplicateSets, filterQuery]
   );
 
   function handleQuarantined(finding) {
@@ -392,18 +468,11 @@ export default function App() {
     }
   }
 
-  async function runScan() {
+  async function runScanForFolder(folder) {
+    if (!folder || scanInFlightRef.current) return;
+    scanInFlightRef.current = true;
     setError(null);
     setNotice(null);
-
-    let folder;
-    try {
-      folder = await open({ directory: true, multiple: false });
-    } catch (e) {
-      setError(`Couldn't open the folder picker: ${e}`);
-      return;
-    }
-    if (!folder) return;
 
     try {
       await runAppOperation(async () => {
@@ -412,19 +481,29 @@ export default function App() {
         setReport(null);
         setPreviewReport(null);
         setScannedFolder(null);
+        setFilterQuery("");
         setQuarantinedPaths(new Set());
         setReclaimed(0);
-        setLiveProgress({ files_seen: 0, bytes_seen: 0, phase: "Walking files" });
+        setLiveProgress({
+          files_seen: 0,
+          bytes_seen: 0,
+          phase: "Walking files",
+          dup_hashed: 0,
+          dup_total: 0,
+        });
         setScanning(true);
         setCancelling(false);
 
+        let scanActive = true;
         try {
           // Subscribe to live progress events emitted by the Rust command
           // roughly every 150ms while the scan runs.
           progressUnlistenRef.current = await listen("scan-progress", (event) => {
+            if (!scanActive) return;
             setLiveProgress(event.payload);
           });
           previewUnlistenRef.current = await listen("scan-preview", (event) => {
+            if (!scanActive) return;
             const payload = event.payload;
             setPreviewReport((prev) => {
               const byPath = new Map((prev?.findings ?? []).map((f) => [f.entry.path, f]));
@@ -441,6 +520,7 @@ export default function App() {
           });
 
           const result = await invoke("start_scan", { roots: [folder] });
+          scanActive = false;
           // null means the scan was cancelled. The backend has no completed
           // report authority after a cancellation, and the view was cleared when
           // this scan began.
@@ -453,8 +533,11 @@ export default function App() {
             setScannedFolder(folder);
           }
         } catch (e) {
+          scanActive = false;
+          setPreviewReport(null);
           setError(String(e));
         } finally {
+          scanActive = false;
           setScanning(false);
           setCancelling(false);
           if (progressUnlistenRef.current) {
@@ -469,6 +552,55 @@ export default function App() {
       });
     } catch (e) {
       setError(String(e));
+    } finally {
+      scanInFlightRef.current = false;
+    }
+  }
+
+  async function runScan() {
+    if (scanInFlightRef.current || exporting) return;
+    setError(null);
+    setNotice(null);
+
+    let folder;
+    try {
+      folder = await open({ directory: true, multiple: false });
+    } catch (e) {
+      setError(`Couldn't open the folder picker: ${e}`);
+      return;
+    }
+    if (!folder) return;
+
+    await runScanForFolder(folder);
+  }
+
+  async function exportReport() {
+    if (!canExportReport || exporting) return;
+    setError(null);
+    setNotice(null);
+
+    let destination;
+    try {
+      destination = await save({
+        defaultPath: "diskern-report.json",
+        filters: [{ name: "JSON report", extensions: ["json"] }],
+      });
+    } catch (e) {
+      setError(`Couldn't open the save dialog: ${e}`);
+      return;
+    }
+    if (!destination) return;
+
+    setExporting(true);
+    try {
+      await runAppOperation(async () => {
+        await invoke("export_report", { destination });
+      });
+      setNotice(`Exported report to ${destination}`);
+    } catch (e) {
+      setError(`Couldn't export report: ${e}`);
+    } finally {
+      setExporting(false);
     }
   }
 
@@ -509,6 +641,8 @@ export default function App() {
               filesSeen={liveProgress.files_seen}
               bytesSeen={liveProgress.bytes_seen}
               phase={liveProgress.phase}
+              dupHashed={liveProgress.dup_hashed}
+              dupTotal={liveProgress.dup_total}
               onCancel={cancelScan}
               cancelling={cancelling}
             />
@@ -534,7 +668,11 @@ export default function App() {
               scannedFolder && <span className="scanned-folder">{scannedFolder}</span>
             )}
             <br />
-            {displayedReport.files_scanned.toLocaleString()} files scanned ·{" "}
+            {(showingPreview
+              ? Math.max(displayedReport.files_scanned, liveProgress.files_seen)
+              : displayedReport.files_scanned
+            ).toLocaleString()}{" "}
+            files scanned ·{" "}
             {humanBytes(displayedReport.total_reclaimable - reclaimed)} reclaimable
           </p>
           {showingPreview && (
@@ -544,14 +682,36 @@ export default function App() {
             </p>
           )}
 
-          <button onClick={runScan} disabled={scanning}>
-            {scanning ? "Scanning…" : "Scan a different folder"}
-          </button>
+          <div className="report-toolbar">
+            <button onClick={runScan} disabled={scanning || exporting}>
+              {scanning ? "Scanning…" : "Scan a different folder"}
+            </button>
+            {scannedFolder && !scanning && (
+              <button
+                className="secondary-btn"
+                onClick={() => runScanForFolder(scannedFolder)}
+                disabled={exporting}
+              >
+                Rescan folder
+              </button>
+            )}
+            {canExportReport && (
+              <button
+                className="secondary-btn export-btn"
+                onClick={exportReport}
+                disabled={exporting}
+              >
+                {exporting ? "Exporting…" : "Export report"}
+              </button>
+            )}
+          </div>
           {scanning && (
             <ScanningIndicator
               filesSeen={liveProgress.files_seen}
               bytesSeen={liveProgress.bytes_seen}
               phase={liveProgress.phase}
+              dupHashed={liveProgress.dup_hashed}
+              dupTotal={liveProgress.dup_total}
               onCancel={cancelScan}
               cancelling={cancelling}
             />
@@ -567,7 +727,65 @@ export default function App() {
 
           <TopCategoriesSummary items={visibleFindings} />
 
-          <DuplicatesSection sets={duplicateSets} />
+          {(visibleFindings.length > 0 || duplicateSets.length > 0) && (
+            <div className="filter-bar">
+              <input
+                type="search"
+                className="filter-input"
+                value={filterQuery}
+                onChange={(e) => setFilterQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && filterQuery) {
+                    e.preventDefault();
+                    setFilterQuery("");
+                  }
+                }}
+                placeholder="Filter paths, categories, or matched rules…"
+                aria-label="Filter findings and duplicates"
+              />
+              {normalizedFilter && (
+                <>
+                  <span className="filter-meta">
+                    {formatFilterSummary(
+                      filteredFindings.length,
+                      visibleFindings.length,
+                      filteredDuplicateSets.length,
+                      duplicateSets.length
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    className="filter-clear-btn"
+                    onClick={() => setFilterQuery("")}
+                  >
+                    Clear
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
+          {!showingPreview &&
+            visibleFindings.length === 0 &&
+            duplicateSets.length === 0 && (
+              <p className="clean-scan-note">
+                No matching caches, risky stores, or duplicate sets were found in this
+                folder.
+              </p>
+            )}
+
+          {normalizedFilter &&
+            filteredFindings.length === 0 &&
+            filteredDuplicateSets.length === 0 && (
+              <p className="filter-empty-note">
+                No findings or duplicate sets match &ldquo;{filterQuery.trim()}&rdquo;.
+              </p>
+            )}
+
+          <DuplicatesSection
+            sets={filteredDuplicateSets}
+            filterActive={Boolean(normalizedFilter)}
+          />
           <CategorySection
             title="Safe to quarantine"
             items={groups.safe}
@@ -575,6 +793,7 @@ export default function App() {
             quarantineDir={quarantineDir}
             onQuarantined={handleQuarantined}
             actionsDisabled={showingPreview}
+            filterActive={Boolean(normalizedFilter)}
           />
           <CategorySection
             title="Review first"
@@ -583,16 +802,19 @@ export default function App() {
             quarantineDir={quarantineDir}
             onQuarantined={handleQuarantined}
             actionsDisabled={showingPreview}
+            filterActive={Boolean(normalizedFilter)}
           />
           <CategorySection
             title="Risky — not recommended"
             items={groups.risky}
             defaultOpen={false}
+            filterActive={Boolean(normalizedFilter)}
           />
           <CategorySection
             title="Protected — do not touch"
             items={groups.protected}
             defaultOpen={false}
+            filterActive={Boolean(normalizedFilter)}
           />
         </section>
       )}

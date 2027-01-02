@@ -1,4 +1,19 @@
 import React from "react";
+import { humanBytes } from "../format.js";
+
+function formatDownloadDetail(status) {
+  const parts = [];
+  if (status.version) parts.push(`Diskern ${status.version}`);
+  const downloaded = Number(status.downloadedBytes ?? 0);
+  const total = Number(status.totalBytes ?? 0);
+  if (total > 0 && downloaded >= 0) {
+    const pct = Math.min(100, Math.round((downloaded / total) * 100));
+    parts.push(`${pct}% (${humanBytes(downloaded)} / ${humanBytes(total)})`);
+  } else if (downloaded > 0) {
+    parts.push(humanBytes(downloaded));
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
 
 /**
  * Copy for each phase the update checker publishes. The title says what is
@@ -10,7 +25,7 @@ const UPDATE_PHASES = {
   checking: { title: "Checking for updates…" },
   downloading: {
     title: "Downloading update…",
-    detail: (s) => s.version && `Diskern ${s.version}`,
+    detail: formatDownloadDetail,
   },
   deferred: {
     title: "Will update after the current operation finishes",
@@ -43,6 +58,12 @@ export default function UpdateStatus({ status, onDismiss }) {
   const phase = UPDATE_PHASES[status.phase] ?? { title: String(status.phase) };
   const detail =
     typeof phase.detail === "function" ? phase.detail(status) : phase.detail;
+  const totalBytes = Number(status.totalBytes ?? 0);
+  const downloadedBytes = Number(status.downloadedBytes ?? 0);
+  const downloadRatio =
+    totalBytes > 0
+      ? Math.min(1, Math.max(0, downloadedBytes / totalBytes))
+      : null;
 
   return (
     <div className={`update-status update-${status.phase}`} role="status">
@@ -51,6 +72,18 @@ export default function UpdateStatus({ status, onDismiss }) {
       <div className="update-copy">
         <p className="update-title">{phase.title}</p>
         {detail && <p className="update-detail">{detail}</p>}
+        {status.phase === "downloading" && (
+          <div className="update-progress-track" aria-hidden="true">
+            {downloadRatio !== null ? (
+              <div
+                className="update-progress-fill"
+                style={{ transform: `scaleX(${downloadRatio})` }}
+              />
+            ) : (
+              <div className="update-progress-indeterminate" />
+            )}
+          </div>
+        )}
       </div>
       {status.phase === "failed" && (
         <button className="update-dismiss" onClick={onDismiss}>
