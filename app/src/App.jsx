@@ -24,6 +24,7 @@ import {
 import { humanBytes } from "./format.js";
 import BrandMark from "./BrandMark.jsx";
 import CappedList from "./components/CappedList.jsx";
+import CopyPathButton from "./components/CopyPathButton.jsx";
 import QuarantineSection from "./components/QuarantineSection.jsx";
 import ScanningIndicator from "./components/ScanningIndicator.jsx";
 import UpdateStatus from "./components/UpdateStatus.jsx";
@@ -154,7 +155,16 @@ function FindingRow({ f, quarantineDir, onQuarantined, actionsDisabled = false }
       <span className="why">{f.reasons.join(" · ")}</span>
 
       {actionsDisabled && ACTIONABLE_VERDICTS.has(f.verdict) && (
-        <span className="row-action preview-only">Preview only</span>
+        <span className="row-action preview-only">
+          Preview only
+          <CopyPathButton path={f.entry.path} />
+        </span>
+      )}
+
+      {!ACTIONABLE_VERDICTS.has(f.verdict) && (
+        <span className="row-action copy-only">
+          <CopyPathButton path={f.entry.path} />
+        </span>
       )}
 
       {canQuarantine && (
@@ -182,6 +192,8 @@ function FindingRow({ f, quarantineDir, onQuarantined, actionsDisabled = false }
             </span>
           )}
           {phase === "working" && <span className="working">Moving…</span>}
+          {/* The confirm question needs the whole pinned width. */}
+          {phase === "idle" && <CopyPathButton path={f.entry.path} />}
         </span>
       )}
 
@@ -332,7 +344,12 @@ function DuplicatesSection({ sets, filterActive = false }) {
                   className="dup-paths"
                   items={set.paths}
                   cap={DUP_PATHS_CAP}
-                  renderItem={(p, j) => <li key={j}>{p}</li>}
+                  renderItem={(p, j) => (
+                    <li key={j}>
+                      <span className="dup-path">{p}</span>
+                      <CopyPathButton path={p} />
+                    </li>
+                  )}
                 />
               </div>
             )}

@@ -83,6 +83,16 @@ test("finding rows display a category badge", () => {
   );
 });
 
+test("finding and duplicate rows offer Copy path for their exact path", () => {
+  const row = jsx.slice(jsx.indexOf("function FindingRow"), jsx.indexOf("function CategorySection"));
+  const copy = /<CopyPathButton path=\{f\.entry\.path\} \/>/;
+  // Each verdict branch of the row: preview, no action, and action.
+  assert.match(row, new RegExp(`preview-only">\\s*Preview only\\s*${copy.source}`));
+  assert.match(row, new RegExp(`!ACTIONABLE_VERDICTS\\.has\\(f\\.verdict\\) && \\(\\s*<span className="row-action copy-only">\\s*${copy.source}`));
+  assert.match(row, new RegExp(`phase === "idle" && ${copy.source}`));
+  assert.match(jsx, /<span className="dup-path">\{p\}<\/span>\s*<CopyPathButton path=\{p\} \/>/);
+});
+
 const liveRegion = /<p\s+className="sr-only"\s+aria-live="polite"[^>]*>([\s\S]*?)<\/p>/.exec(
   jsx
 );

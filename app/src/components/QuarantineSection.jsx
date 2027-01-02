@@ -2,6 +2,7 @@ import React, { useState, useCallback, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { runAppOperation } from "../updateCoordinator.js";
 import { humanBytes } from "../format.js";
+import CopyPathButton from "./CopyPathButton.jsx";
 
 const PAGE_SIZE = 50;
 
@@ -161,6 +162,7 @@ export default function QuarantineSection({ quarantineDir, refreshKey, onRestore
                       Restore
                     </button>
                   )}
+                  <CopyPathButton path={r.original} />
                 </span>
               </li>
             ))}
