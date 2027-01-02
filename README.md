@@ -20,11 +20,11 @@ or the [latest GitHub release](https://github.com/Coding-Moves/diskern/releases/
 
 For this release:
 
-- [Windows `.msi`](https://github.com/Coding-Moves/diskern/releases/download/v0.3.0/Diskern_0.3.0_x64_en-US.msi)
-- [Windows `.exe`](https://github.com/Coding-Moves/diskern/releases/download/v0.3.0/Diskern_0.3.0_x64-setup.exe)
-- [Debian/Ubuntu `.deb`](https://github.com/Coding-Moves/diskern/releases/download/v0.3.0/Diskern_0.3.0_amd64.deb)
-- [Fedora/RHEL `.rpm`](https://github.com/Coding-Moves/diskern/releases/download/v0.3.0/Diskern-0.3.0-1.x86_64.rpm)
-- [Linux AppImage](https://github.com/Coding-Moves/diskern/releases/download/v0.3.0/Diskern_0.3.0_amd64.AppImage)
+- [Windows `.msi`](https://github.com/Coding-Moves/diskern/releases/download/v0.4.0/Diskern_0.4.0_x64_en-US.msi)
+- [Windows `.exe`](https://github.com/Coding-Moves/diskern/releases/download/v0.4.0/Diskern_0.4.0_x64-setup.exe)
+- [Debian/Ubuntu `.deb`](https://github.com/Coding-Moves/diskern/releases/download/v0.4.0/Diskern_0.4.0_amd64.deb)
+- [Fedora/RHEL `.rpm`](https://github.com/Coding-Moves/diskern/releases/download/v0.4.0/Diskern-0.4.0-1.x86_64.rpm)
+- [Linux AppImage](https://github.com/Coding-Moves/diskern/releases/download/v0.4.0/Diskern_0.4.0_amd64.AppImage)
 
 Existing desktop installs check the signed updater manifest at
 [`latest.json`](https://github.com/Coding-Moves/diskern/releases/latest/download/latest.json).

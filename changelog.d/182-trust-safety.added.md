@@ -1,1 +1,0 @@
-- The site homepage now explains Diskern's scan, review, and quarantine safety flow.

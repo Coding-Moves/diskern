@@ -1,1 +1,0 @@
-- Shows a clear keyboard focus ring around interactive controls without adding it for ordinary mouse clicks.

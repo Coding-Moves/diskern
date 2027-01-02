@@ -16,8 +16,9 @@ Release reviews:
 issues recorded after v0.2.0.
 
 Release notes:
-[v0.3.0](releases/v0.3.0.md) — download links, highlights, fixes and
-contributor credits for the third release.
+[v0.4.0](releases/v0.4.0.md) — download links, highlights, fixes and
+contributor credits for the fourth release ·
+[v0.3.0](releases/v0.3.0.md) — third release.
 
 Contributor docs live at the repo root:
 [CONTRIBUTING.md](../CONTRIBUTING.md) ·
