@@ -6,7 +6,50 @@ All notable changes to Diskern are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] — 2027-01-02
+
 ### Added
+
+<!-- fragment: 154-category-badges-on-result-rows.added.md sha256=9d78707fcf0a70a7bfe47fc51de91c84e5b5aef5fa5de5e9c7f204beb5267790 -->
+- Display small, readable category badges on finding result rows so users can
+  scan and identify result categories faster.
+
+<!-- fragment: 155-pnpm-yarn-cache-rules.added.md sha256=6c491b2aedaa13f146d207b1e8ffb48be6cf8564da18cdec72a1e0a9394f8311 -->
+- Add safe rules for the pnpm package store and the Yarn download caches
+  (Yarn 1 global cache, Yarn Berry per-project and global caches),
+  classified as regenerable package-manager cache.
+
+<!-- fragment: 156-sr-announcements.added.md sha256=07e0524f59b60e5ca1b4f9c0776d3d164d4a34ffcae08c6a1445ad67310d2bfb -->
+- The desktop app's scan panel now announces each new scan stage to screen
+  readers through a polite, visually-hidden live region — including when a
+  scan is stopping — while the rapidly updating file and byte counters stay
+  silent instead of chattering on every progress tick.
+
+<!-- fragment: 157-desktop-report-export.added.md sha256=5353fc5688448df03c1dfb39036219a5ab8d80907a07b5449417174239320043 -->
+- Add an `Export report` action, folder rescan shortcut, and instant findings
+  filter for completed scans in the desktop app, plus live download progress in
+  the auto-update toast.
+
+<!-- fragment: 158-top-categories-summary.added.md sha256=6502e87ad42f127fd9c7387a8f8fe5b427c4caaeeb7f3d134048600d89c3e33b -->
+- Show a compact top-categories summary card above detailed scan results
+  ranking space by reclaimable bytes for both preview and final reports.
+
+<!-- fragment: 166-json-output-file.added.md sha256=5207b86923f98eee6a20bfbe97d01c59d8e15c4d0b38f8e140cea4afe57f77a5 -->
+- Add `diskern scan <dir> --json --output <file>` to write the JSON scan
+  report to a file instead of printing it to stdout.
+
+<!-- fragment: 167-website-download-and-safety-polish.added.md sha256=b89188626071b932f7bd233e9cdeda5d7aa73e5f0c479013c21aacb6f839c962 -->
+- Add interactive download feedback animations and safe first-run guidance on
+  the website, and align the "How it works" copy with Diskern's reversible
+  manifest-backed quarantine.
+
+<!-- fragment: 182-trust-safety.added.md sha256=b71cc1d0d0a94edd4418cd000921419ef65e3e5ffa725e421ed6ef9874d46bcd -->
+- The site homepage now explains Diskern's scan, review, and quarantine safety flow.
+
+<!-- fragment: 282-copy-path.added.md sha256=8a2dd25096adf1394ddbe083d6df93c29b78dcd9620d0c78cb2f750ea7be9b1b -->
+- Adds a quiet Copy path button to finding, duplicate and quarantine rows. It
+  copies the exact path, says Copied for a moment, and shows a short note next
+  to the row if the clipboard refuses.
 
 - Long result lists in the desktop app now mount a first page instead of
   every row: each findings category shows 100 rows, the duplicates panel
@@ -18,6 +61,10 @@ All notable changes to Diskern are documented here. The format follows
   before any quarantine action is offered
 - The CLI now exposes the deterministic AI narration seam with `diskern scan
   --explain`, summarising the finished report without changing verdicts or actions
+- The CLI now supports `diskern scan --exclude <dir>` to skip extra
+  directories alongside the platform defaults
+- Structured `tracing` logging is now initialized in both the CLI and the
+  desktop app (`RUST_LOG`)
 - Desktop scans now show which stage is running after the file walk, so
   long impact-graph, classification, and duplicate checks no longer look frozen
 - npm download caches are now classified as safe package-manager cache files
@@ -49,6 +96,27 @@ All notable changes to Diskern are documented here. The format follows
 
 ### Fixed
 
+<!-- fragment: 152-keyboard-focus.fixed.md sha256=7814d05f5da3f0251041d9fdac5e7a3977345a58eabbc7ee2d7471376966162d -->
+- Shows a clear keyboard focus ring around interactive controls without adding it for ordinary mouse clicks.
+
+<!-- fragment: 153-fix-empty-state-copy.fixed.md sha256=6001d93bf2f68c54b378f1ddb8485676099e3f1f5c2d154a7a05b2eab2d86f4b -->
+- Make the first scan empty state more helpful
+
+<!-- fragment: 165-audit-safety-language.fixed.md sha256=c871a57c96e82660a561e0c27c8a9b1805335f477d0b3d705bf35feac6e17b7b -->
+- Rename 'Safe to remove' to 'Safe to quarantine'
+
+<!-- fragment: 192-purge-failure-details.fixed.md sha256=2954a673fb8c2a642b25203f7ab5bfbe9b3fee1d5c8c3bda4ba718b818d49ec6 -->
+- Show which quarantined files a purge could not remove, and why, instead
+  of only a count.
+
+<!-- fragment: 193-quarantine-pagination.fixed.md sha256=0c9adf3e214f9cdd3c645499d93065f4a1f1cce913f922c4633007e887cc68b2 -->
+- Show large quarantine histories in 50-row pages while preserving access to
+  every record, restore actions, and full-history purge confirmation.
+
+<!-- fragment: 194-atomic-json-reports.fixed.md sha256=844ace96952a3623f75cfbdb05bd3783d439c4a223f6848d5ff219692cbe8017 -->
+- Write CLI JSON reports atomically so failed exports preserve existing reports
+  and leave no partial output at new destinations.
+
 - Concurrent quarantine operations now serialize destination selection, movement
   and manifest updates; quarantine and restore refuse to overwrite existing
   destinations, including during cross-filesystem copies (#195)
@@ -70,9 +138,62 @@ All notable changes to Diskern are documented here. The format follows
   "1.0 MB" rather than "1000.0 KB"
 - The CLI scan summary now says "1 file" instead of "1 files" when a
   scan sees exactly one file
+- Shortened flattened quarantine filenames and bounded path components so
+  deeply nested paths still move cleanly on Windows (`MAX_PATH`)
 - Removed unused finding categories for duplicate files and empty folders,
   since duplicates already have their own report section and empty folders are
   not produced by the scanner
+
+### Changed
+
+<!-- fragment: 161-faster-scans-and-dedup-progress.changed.md sha256=b90604e0f59bbc8e32867b35cb1559aee4f55b0faa949a08c8cb5d60c92faf75 -->
+- Speed up disk scanning by up to 6.6x with parallel directory metadata
+  prefetching, a combined single-pass rules automaton, a 4 KiB head/tail
+  duplicate pre-hash filter, and live duplicate-candidate hashing progress.
+
+<!-- fragment: 170-concurrent-prs.changed.md sha256=e69ac81a3418fa85b5a4e3d005a42d3254c466b204edb8050f90b23a5b78b194 -->
+- Prepare concurrent pull requests for GitHub's merge queue with a required
+  CI gate, reviewed branch rules, and an installation/recovery procedure.
+  Separate desktop component tests and collect release notes from individual
+  change fragments to reduce repeated merge conflicts.
+
+### Contributors
+
+Special thanks and a warm welcome to the 7 first-time contributors who shipped
+their first pull requests in this release, alongside returning contributors:
+
+- [@LouisDeconinck](https://github.com/LouisDeconinck) *(first-time contributor)* —
+  `prefers-reduced-motion` support, smooth section and row-action transitions,
+  branded scanning panel and shared `BrandMark`, updater progress toast, capped
+  result lists, polite screen-reader scan announcements, fitting byte units, CLI
+  `--output` flag and end-to-end binary tests, pnpm and Yarn cache rules,
+  canonical rule tests, real file sizes on risky CLI rows, singular one-file
+  summaries, and `dashmap` cleanup
+- [@AkashGowdaNC](https://github.com/AkashGowdaNC) *(first-time contributor)* —
+  clearer "Safe to quarantine" wording and practical scan examples in the empty
+  state
+- [@littfed](https://github.com/littfed) *(first-time contributor)* — category
+  badges on finding rows and the compact top-categories summary card
+- [@Codex4607](https://github.com/Codex4607) *(first-time contributor)* — Trust
+  & Safety section on the landing page
+- [@masukai](https://github.com/masukai) *(first-time contributor)* — expandable
+  per-file failure details when a quarantine purge cannot remove specific files
+- [@jay23606](https://github.com/jay23606) *(first-time contributor)* — visible
+  `:focus-visible` keyboard focus rings across desktop controls
+- [@PhysBY](https://github.com/PhysBY) *(first-time contributor)* — zero-shift
+  `Copy path` button across finding, duplicate, and quarantine rows
+- [@Muawiya-contact](https://github.com/Muawiya-contact) — 6.6x faster parallel
+  scanning and cancellable streaming BLAKE3 dedup, live preview streaming and
+  scan phase progress, instant findings filter and JSON/Markdown report export,
+  50-row quarantine pagination, concurrent quarantine overwrite protection,
+  multi-ecosystem impact graph, CLI `--explain` and `--exclude` flags, atomic
+  JSON exports, npm cache rule, merge-queue safeguards, first-run and
+  sponsorship docs, and landing-page download progress UX
+- [@vhmns14](https://github.com/vhmns14) — `tracing` subscriber initialization in
+  the CLI and desktop app
+- [@dependabot](https://github.com/apps/dependabot) and
+  [@github-actions](https://github.com/apps/github-actions) — automated Cargo,
+  npm, and GitHub Actions dependency updates
 
 ## [0.3.0] — 2026-09-12
 
