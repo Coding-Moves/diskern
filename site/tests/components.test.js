@@ -39,8 +39,9 @@ test('Downloads renders interactive download feedback and first-run guidance', (
   assert.match(downloadsJsx, /download-progress-bar/)
   assert.match(
     downloadsJsx,
-    /<div className="download-live-region" role="status" aria-live="polite">/,
-    'download confirmation mounts inside a persistent polite live region'
+    /className="sr-only download-live-region"[\s\S]*?role="status"[\s\S]*?aria-live="polite"[\s\S]*?aria-atomic="true"/,
+    'download status transitions announce through a dedicated persistent polite live region without trapping interactive links inside role="status"'
   )
+  assert.match(siteCss, /\.sr-only\s*\{/)
   assert.match(siteCss, /@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)/)
 })

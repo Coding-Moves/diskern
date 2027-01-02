@@ -86,7 +86,13 @@ function ReleaseState({ release, visitorOS }) {
     }
   }, [])
 
-  function handleDownloadClick(download) {
+  function handleDownloadClick(event, download) {
+    if (
+      event?.defaultPrevented ||
+      (event?.button != null && event.button !== 0)
+    ) {
+      return
+    }
     if (timerRef.current) clearTimeout(timerRef.current)
     setActiveDownload({
       id: download.id,
@@ -140,7 +146,7 @@ function ReleaseState({ release, visitorOS }) {
               <a
                 key={d.id}
                 href={d.url}
-                onClick={() => handleDownloadClick(d)}
+                onClick={(event) => handleDownloadClick(event, d)}
                 className={`download-button${recommended ? ' is-recommended' : ''}${isStarting ? ' is-starting' : ''}${isStarted ? ' is-started' : ''}`}
               >
                 <Icon className="os-icon" />
@@ -161,24 +167,35 @@ function ReleaseState({ release, visitorOS }) {
         </div>
       )}
 
-      <div className="download-live-region" role="status" aria-live="polite">
-        {activeDownload && (
-          <div className="download-started-banner">
-            <p>
-              <strong>{activeDownload.label}</strong> ({version}) is on its way.
-              Before your first scan, check the{' '}
-              <a href={FIRST_RUN_GUIDE} target="_blank" rel="noopener noreferrer">
-                safe first-run guide
-              </a>{' '}
-              or inspect checksums and assets on the{' '}
-              <a href={release.html_url} target="_blank" rel="noopener noreferrer">
-                GitHub release page
-              </a>
-              .
-            </p>
-          </div>
-        )}
-      </div>
+      <p
+        className="sr-only download-live-region"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+      >
+        {activeDownload
+          ? activeDownload.phase === 'starting'
+            ? `Starting download for ${activeDownload.label} (${version})…`
+            : `Download started for ${activeDownload.label} (${version}).`
+          : ''}
+      </p>
+
+      {activeDownload && (
+        <div className="download-started-banner">
+          <p>
+            <strong>{activeDownload.label}</strong> ({version}) is on its way.
+            Before your first scan, check the{' '}
+            <a href={FIRST_RUN_GUIDE} target="_blank" rel="noopener noreferrer">
+              safe first-run guide
+            </a>{' '}
+            or inspect checksums and assets on the{' '}
+            <a href={release.html_url} target="_blank" rel="noopener noreferrer">
+              GitHub release page
+            </a>
+            .
+          </p>
+        </div>
+      )}
 
       {visitorOS === 'mac' && (
         <p className="downloads-notes-link" style={{ marginTop: 20 }}>

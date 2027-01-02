@@ -406,17 +406,17 @@ pub async fn start_scan(
             // is only the first half, and dedup hashing is where a cancel
             // most needs to land.
             Ok(entries) => {
-                if !preview_batch.is_empty() || preview_streamed == 0 {
-                    let _ = window_for_preview.emit(
-                        "scan-preview",
-                        ScanPreviewPayload {
-                            findings: preview_batch,
-                            files_scanned: preview_files_scanned
-                                .max(progress_for_scan.files_seen.load(Ordering::Relaxed)),
-                            total_reclaimable: preview_total_reclaimable,
-                        },
-                    );
-                }
+                let final_walk_count = preview_files_scanned
+                    .max(progress_for_scan.files_seen.load(Ordering::Relaxed))
+                    .max(entries.len() as u64);
+                let _ = window_for_preview.emit(
+                    "scan-preview",
+                    ScanPreviewPayload {
+                        findings: preview_batch,
+                        files_scanned: final_walk_count,
+                        total_reclaimable: preview_total_reclaimable,
+                    },
+                );
                 Ok(report::build_with_detailed_progress(
                     entries,
                     &rules,

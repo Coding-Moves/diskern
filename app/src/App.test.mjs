@@ -167,12 +167,19 @@ test("completed scans support rescanning the current folder and filtering findin
 });
 
 test("scan errors and settled scans clear provisional previews and guard late IPC events", () => {
+  assert.match(jsx, /const scanInFlightRef = useRef\(false\);/);
+  assert.match(jsx, /if \(!folder \|\| scanInFlightRef\.current\) return;/);
   assert.match(jsx, /let scanActive = true;/);
   assert.match(jsx, /if \(!scanActive\) return;/);
   assert.match(
     jsx,
     /catch\s*\(e\)\s*\{\s*scanActive = false;\s*setPreviewReport\(null\);\s*setError\(String\(e\)\);/s,
     "a failed scan must clear any provisional preview rows so Preview while scanning never stays stranded"
+  );
+  assert.match(
+    jsx,
+    /formatFilterSummary\(/,
+    "filter badge should summarize both findings and duplicate-set matches accurately"
   );
 });
 

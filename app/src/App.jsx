@@ -54,6 +54,26 @@ const FINDINGS_CAP = 100;
 const DUP_SETS_CAP = 100;
 const DUP_PATHS_CAP = 25;
 
+function formatFilterSummary(
+  matchedFindings,
+  totalFindings,
+  matchedDupSets,
+  totalDupSets
+) {
+  const parts = [];
+  if (totalFindings > 0 || totalDupSets === 0) {
+    parts.push(
+      `${matchedFindings.toLocaleString()} of ${totalFindings.toLocaleString()} finding${totalFindings === 1 ? "" : "s"}`
+    );
+  }
+  if (totalDupSets > 0) {
+    parts.push(
+      `${matchedDupSets.toLocaleString()} of ${totalDupSets.toLocaleString()} duplicate set${totalDupSets === 1 ? "" : "s"}`
+    );
+  }
+  return parts.join(" · ");
+}
+
 function groupFindings(findings) {
   const groups = { safe: [], review: [], risky: [], protected: [] };
   for (const f of findings) {
@@ -359,6 +379,7 @@ export default function App() {
   );
   const progressUnlistenRef = useRef(null);
   const previewUnlistenRef = useRef(null);
+  const scanInFlightRef = useRef(false);
 
   // Resolve a sensible, always-writable quarantine location once on mount:
   // <app local data dir>/Quarantine (e.g. %LOCALAPPDATA%\com.diskern.app\
@@ -448,7 +469,8 @@ export default function App() {
   }
 
   async function runScanForFolder(folder) {
-    if (!folder) return;
+    if (!folder || scanInFlightRef.current) return;
+    scanInFlightRef.current = true;
     setError(null);
     setNotice(null);
 
@@ -530,10 +552,13 @@ export default function App() {
       });
     } catch (e) {
       setError(String(e));
+    } finally {
+      scanInFlightRef.current = false;
     }
   }
 
   async function runScan() {
+    if (scanInFlightRef.current || exporting) return;
     setError(null);
     setNotice(null);
 
@@ -643,7 +668,11 @@ export default function App() {
               scannedFolder && <span className="scanned-folder">{scannedFolder}</span>
             )}
             <br />
-            {displayedReport.files_scanned.toLocaleString()} files scanned ·{" "}
+            {(showingPreview
+              ? Math.max(displayedReport.files_scanned, liveProgress.files_seen)
+              : displayedReport.files_scanned
+            ).toLocaleString()}{" "}
+            files scanned ·{" "}
             {humanBytes(displayedReport.total_reclaimable - reclaimed)} reclaimable
           </p>
           {showingPreview && (
@@ -654,13 +683,14 @@ export default function App() {
           )}
 
           <div className="report-toolbar">
-            <button onClick={runScan} disabled={scanning}>
+            <button onClick={runScan} disabled={scanning || exporting}>
               {scanning ? "Scanning…" : "Scan a different folder"}
             </button>
             {scannedFolder && !scanning && (
               <button
                 className="secondary-btn"
                 onClick={() => runScanForFolder(scannedFolder)}
+                disabled={exporting}
               >
                 Rescan folder
               </button>
@@ -704,14 +734,24 @@ export default function App() {
                 className="filter-input"
                 value={filterQuery}
                 onChange={(e) => setFilterQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && filterQuery) {
+                    e.preventDefault();
+                    setFilterQuery("");
+                  }
+                }}
                 placeholder="Filter paths, categories, or matched rules…"
                 aria-label="Filter findings and duplicates"
               />
               {normalizedFilter && (
                 <>
                   <span className="filter-meta">
-                    {filteredFindings.length.toLocaleString()} of{" "}
-                    {visibleFindings.length.toLocaleString()} findings
+                    {formatFilterSummary(
+                      filteredFindings.length,
+                      visibleFindings.length,
+                      filteredDuplicateSets.length,
+                      duplicateSets.length
+                    )}
                   </span>
                   <button
                     type="button"
